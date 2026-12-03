@@ -63,6 +63,9 @@ class AiFoundationDependencyProvider extends AbstractDependencyProvider
         return $container;
     }
 
+    /**
+     * @api
+     */
     protected function getVendorAdapterPlugin(): VendorProviderPluginInterface
     {
         return new NeuronAiVendorProviderPlugin();
@@ -78,6 +81,8 @@ class AiFoundationDependencyProvider extends AbstractDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Client\AiFoundationExtension\Dependency\Tools\ToolPluginInterface>
      */
     protected function getAiToolPlugins(): array
@@ -95,6 +100,8 @@ class AiFoundationDependencyProvider extends AbstractDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Client\AiFoundation\Dependency\Plugin\PreToolCallPluginInterface>
      */
     protected function getPreToolCallPlugins(): array
@@ -112,6 +119,8 @@ class AiFoundationDependencyProvider extends AbstractDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Client\AiFoundation\Dependency\Plugin\PostToolCallPluginInterface>
      */
     protected function getPostToolCallPlugins(): array
@@ -129,6 +138,8 @@ class AiFoundationDependencyProvider extends AbstractDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Client\AiFoundation\Dependency\Plugin\PostPromptPluginInterface>
      */
     protected function getPostPromptPlugins(): array
@@ -146,6 +157,8 @@ class AiFoundationDependencyProvider extends AbstractDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Client\AiFoundation\Dependency\Plugin\StreamEventPluginInterface>
      */
     protected function getStreamEventPlugins(): array

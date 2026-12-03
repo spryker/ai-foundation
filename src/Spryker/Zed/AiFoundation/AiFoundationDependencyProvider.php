@@ -93,6 +93,9 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
         return $container;
     }
 
+    /**
+     * @api
+     */
     protected function getVendorAdapterPlugin(): VendorProviderPluginInterface
     {
         return new NeuronAiVendorProviderPlugin();
@@ -108,6 +111,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolSetPluginInterface>
      */
     protected function getAiToolSetPlugins(): array
@@ -143,6 +148,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Zed\StateMachine\Dependency\Plugin\CommandPluginInterface>
      */
     protected function getAiWorkflowCommandPlugins(): array
@@ -160,6 +167,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Zed\StateMachine\Dependency\Plugin\ConditionPluginInterface>
      */
     protected function getAiWorkflowConditionPlugins(): array
@@ -177,6 +186,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Zed\AiFoundation\Dependency\Plugin\PostPromptPluginInterface>
      */
     protected function getPostPromptPlugins(): array
@@ -194,6 +205,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Zed\AiFoundation\Dependency\Plugin\PreToolCallPluginInterface>
      */
     protected function getPreToolCallPlugins(): array
@@ -211,6 +224,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Zed\AiFoundation\Dependency\Plugin\PostToolCallPluginInterface>
      */
     protected function getPostToolCallPlugins(): array
@@ -228,6 +243,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Shared\Log\Dependency\Plugin\LogHandlerPluginInterface>
      */
     protected function getAiInteractionLogHandlerPlugins(): array
@@ -245,6 +262,8 @@ class AiFoundationDependencyProvider extends AbstractBundleDependencyProvider
     }
 
     /**
+     * @api
+     *
      * @return array<\Spryker\Shared\Log\Dependency\Plugin\LogProcessorPluginInterface>
      */
     protected function getAiInteractionLogProcessorPlugins(): array
