@@ -7,6 +7,9 @@
 
 namespace Spryker\Client\AiFoundation;
 
+use NeuronAI\Chat\History\HistoryTrimmer;
+use NeuronAI\Chat\History\HistoryTrimmerInterface;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use Spryker\Client\AiFoundation\AuditLog\AiInteractionLogCollector;
 use Spryker\Client\AiFoundation\AuditLog\AiInteractionLogCollectorInterface;
 use Spryker\Client\AiFoundation\Dependency\VendorAdapter\VendorProviderPluginInterface;
@@ -50,8 +53,20 @@ class AiFoundationFactory extends AbstractFactory
     {
         return new GatewayChatHistoryFactory(
             $this->createZedAiFoundationStub(),
+            $this->createHistoryTrimmer(),
+            $this->createMessageDeserializer(),
             $this->createChatHistoryReasoningFilter(),
         );
+    }
+
+    public function createHistoryTrimmer(): HistoryTrimmerInterface
+    {
+        return new HistoryTrimmer();
+    }
+
+    public function createMessageDeserializer(): MessageDeserializer
+    {
+        return new MessageDeserializer();
     }
 
     public function createChatHistoryReasoningFilter(): ChatHistoryReasoningFilterInterface

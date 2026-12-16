@@ -12,8 +12,10 @@ use Generated\Shared\Transfer\ConversationHistoryCriteriaTransfer;
 use Generated\Shared\Transfer\ConversationHistoryTransfer;
 use NeuronAI\Chat\Enums\ContentBlockType;
 use NeuronAI\Chat\Enums\SourceType;
-use NeuronAI\Chat\History\AbstractChatHistory;
+use NeuronAI\Chat\History\HistoryTrimmerInterface;
 use NeuronAI\Chat\Messages\Message;
+use NeuronAI\Chat\Messages\MessageDeserializer;
+use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\AbstractChatHistory;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilterInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiMessageMapperInterface;
 use Spryker\Zed\AiFoundation\Persistence\AiFoundationEntityManagerInterface;
@@ -38,13 +40,15 @@ class DbChatHistory extends AbstractChatHistory
         protected AiFoundationRepositoryInterface $repository,
         protected NeuronAiMessageMapperInterface $messageMapper,
         protected string $conversationReference,
+        HistoryTrimmerInterface $historyTrimmer,
+        MessageDeserializer $messageDeserializer,
         int $contextWindow = 50000,
         protected int $maxAttachmentStorageSizeInBytes = self::DEFAULT_MAX_ATTACHMENT_STORAGE_SIZE_IN_BYTES,
         protected ?ChatHistoryReasoningFilterInterface $chatHistoryReasoningFilter = null,
         protected ?string $providerName = null,
         protected ?string $modelName = null,
     ) {
-        parent::__construct($contextWindow);
+        parent::__construct($contextWindow, $historyTrimmer, $messageDeserializer);
 
         $this->loadHistoryFromDatabase();
     }

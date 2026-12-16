@@ -11,16 +11,18 @@ namespace SprykerTest\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory;
 
 use Codeception\Test\Unit;
 use NeuronAI\Chat\Enums\ContentBlockType;
+use NeuronAI\Chat\History\HistoryTrimmer;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\ContentBlocks\ReasoningContent;
 use NeuronAI\Chat\Messages\ContentBlocks\TextContent;
 use NeuronAI\Chat\Messages\Message;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use NeuronAI\Chat\Messages\ToolCallMessage;
 use NeuronAI\Chat\Messages\UserMessage;
 use NeuronAI\Providers\Anthropic\MessageMapper as AnthropicMessageMapper;
 use NeuronAI\Providers\AWS\MessageMapper as AwsMessageMapper;
 use NeuronAI\Providers\MessageMapperInterface;
-use NeuronAI\Tools\Tool;
+use NeuronAI\Tools\ToolCall;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\GatewayChatHistory;
 use Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilter;
@@ -86,6 +88,8 @@ class ChatHistoryReasoningFilterTest extends Unit
     protected const string METADATA_KEY_REASONING_CONTENT = 'reasoning_content';
 
     protected const string MESSAGE_KEY_CONTENT = 'content';
+
+    protected const string MESSAGE_KEY_METADATA = '__meta';
 
     protected const string CONTENT_BLOCK_KEY_META = 'meta';
 
@@ -184,6 +188,7 @@ class ChatHistoryReasoningFilterTest extends Unit
         // Assert
         foreach ($this->getProviderReasoningMetadataKeys() as $metadataKey) {
             $this->assertArrayNotHasKey($metadataKey, $filteredMessages[0]);
+            $this->assertArrayNotHasKey($metadataKey, $filteredMessages[0][static::MESSAGE_KEY_METADATA]);
             $this->assertArrayNotHasKey($metadataKey, $filteredMessages[0][static::MESSAGE_KEY_CONTENT][0][static::CONTENT_BLOCK_KEY_META]);
         }
     }
@@ -212,7 +217,7 @@ class ChatHistoryReasoningFilterTest extends Unit
 
         // Assert
         $this->assertSame($serializedMessages, $filteredMessages);
-        $this->assertArrayHasKey(static::METADATA_KEY_ANTHROPIC_REDACTED_THINKING, $filteredMessages[0]);
+        $this->assertArrayHasKey(static::METADATA_KEY_ANTHROPIC_REDACTED_THINKING, $filteredMessages[0][static::MESSAGE_KEY_METADATA]);
         $this->assertArrayHasKey(static::METADATA_KEY_THOUGHT_SIGNATURE, $filteredMessages[0][static::MESSAGE_KEY_CONTENT][0][static::CONTENT_BLOCK_KEY_META]);
     }
 
@@ -248,6 +253,7 @@ class ChatHistoryReasoningFilterTest extends Unit
         $this->assertSame($expectedSameOriginContentTypes, $this->getMappedContentTypes($messageMapper, $serializedMessages));
         $this->assertSame($expectedForeignContentTypes, $this->getMappedContentTypes($messageMapper, $filteredMessages));
         $this->assertArrayNotHasKey($redactedReasoningMetadataKey, $filteredMessages[0]);
+        $this->assertArrayNotHasKey($redactedReasoningMetadataKey, $filteredMessages[0][static::MESSAGE_KEY_METADATA]);
     }
 
     /**
@@ -318,6 +324,41 @@ class ChatHistoryReasoningFilterTest extends Unit
         $this->assertEquals($messageMapper->map([$toolCallMessage]), $messageMapper->map($restoredMessages));
     }
 
+    public function testGivenForeignMessagesOfBothStoredShapesWhenRemovingForeignReasoningThenReasoningIsRemovedFromBoth(): void
+    {
+        // Arrange
+        $serializedMessages = $this->createSerializedToolCallMessagesOfBothStoredShapes(static::PROVIDER_NAME_OPENAI_RESPONSES);
+
+        // Act
+        $filteredMessages = (new ChatHistoryReasoningFilter())->removeForeignReasoning($serializedMessages, static::PROVIDER_NAME_BEDROCK, static::MODEL_NAME);
+
+        // Assert
+        $this->assertArrayNotHasKey(static::METADATA_KEY_ANTHROPIC_REDACTED_THINKING, $filteredMessages[0]);
+        $this->assertSame([1], $filteredMessages[0][static::METADATA_KEY_ANTHROPIC_TOOL_POSITIONS]);
+        $this->assertArrayNotHasKey(static::METADATA_KEY_ANTHROPIC_REDACTED_THINKING, $filteredMessages[1][static::MESSAGE_KEY_METADATA]);
+        $this->assertSame([1], $filteredMessages[1][static::MESSAGE_KEY_METADATA][static::METADATA_KEY_ANTHROPIC_TOOL_POSITIONS]);
+
+        foreach ($filteredMessages as $filteredMessage) {
+            $this->assertSame([ContentBlockType::TEXT->value], $this->getContentBlockTypes($filteredMessage));
+            $this->assertSame(
+                [static::ANTHROPIC_TYPE_TEXT, static::ANTHROPIC_TYPE_TOOL_USE],
+                $this->getMappedContentTypes(new AnthropicMessageMapper(), [$filteredMessage]),
+            );
+        }
+    }
+
+    public function testGivenSameOriginMessagesOfBothStoredShapesWhenRemovingForeignReasoningThenMessagesAreKeptUnchanged(): void
+    {
+        // Arrange
+        $serializedMessages = $this->createSerializedToolCallMessagesOfBothStoredShapes(static::PROVIDER_NAME_BEDROCK);
+
+        // Act
+        $filteredMessages = (new ChatHistoryReasoningFilter())->removeForeignReasoning($serializedMessages, static::PROVIDER_NAME_BEDROCK, static::MODEL_NAME);
+
+        // Assert
+        $this->assertSame($serializedMessages, $filteredMessages);
+    }
+
     public function testGivenToolCallMessageWhenMarkingMessageOriginThenProviderAndModelAreStored(): void
     {
         // Arrange
@@ -354,6 +395,23 @@ class ChatHistoryReasoningFilterTest extends Unit
         return $this->serializeMessages([$message]);
     }
 
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected function createSerializedToolCallMessagesOfBothStoredShapes(string $providerName): array
+    {
+        $toolCallMessage = $this->createToolCallMessageWithReasoning();
+        $toolCallMessage->addMetadata(static::METADATA_KEY_ANTHROPIC_REDACTED_THINKING, [1 => static::REDACTED_REASONING_DATA]);
+        $toolCallMessage->addMetadata(static::METADATA_KEY_ANTHROPIC_TOOL_POSITIONS, [3]);
+        $this->markMessageOrigin($toolCallMessage, $providerName, static::MODEL_NAME);
+
+        $serializedMessage = $this->serializeMessages([$toolCallMessage])[0];
+        $legacySerializedMessage = array_merge($serializedMessage, $serializedMessage[static::MESSAGE_KEY_METADATA]);
+        unset($legacySerializedMessage[static::MESSAGE_KEY_METADATA]);
+
+        return [$legacySerializedMessage, $serializedMessage];
+    }
+
     protected function markMessageOrigin(Message $message, ?string $providerName, ?string $modelName): Message
     {
         if ($providerName === null) {
@@ -387,16 +445,12 @@ class ChatHistoryReasoningFilterTest extends Unit
 
     protected function createToolCallMessageWithReasoning(): ToolCallMessage
     {
-        $tool = Tool::make(static::TOOL_NAME, static::TOOL_DESCRIPTION)
-            ->setInputs(static::TOOL_INPUTS)
-            ->setCallId(static::TOOL_CALL_ID);
-
         return new ToolCallMessage(
             [
                 new ReasoningContent(static::REASONING_CONTENT, static::REASONING_SIGNATURE),
                 new TextContent(static::MESSAGE_CONTENT),
             ],
-            [$tool],
+            [new ToolCall(static::TOOL_NAME, static::TOOL_CALL_ID, static::TOOL_INPUTS, static::TOOL_DESCRIPTION)],
         );
     }
 
@@ -435,6 +489,8 @@ class ChatHistoryReasoningFilterTest extends Unit
             static::CONVERSATION_REFERENCE,
             $serializedMessages,
             static::CONTEXT_WINDOW,
+            new HistoryTrimmer(),
+            new MessageDeserializer(),
         ))->getMessages();
     }
 

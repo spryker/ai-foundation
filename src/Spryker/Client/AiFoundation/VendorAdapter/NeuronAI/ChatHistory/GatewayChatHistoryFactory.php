@@ -11,6 +11,8 @@ namespace Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory;
 
 use Generated\Shared\Transfer\ChatSessionRequestTransfer;
 use Generated\Shared\Transfer\ChatSessionResponseTransfer;
+use NeuronAI\Chat\History\HistoryTrimmerInterface;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilterInterface;
 
@@ -22,6 +24,8 @@ class GatewayChatHistoryFactory implements GatewayChatHistoryFactoryInterface
 
     public function __construct(
         protected AiFoundationStubInterface $aiFoundationStub,
+        protected HistoryTrimmerInterface $historyTrimmer,
+        protected MessageDeserializer $messageDeserializer,
         protected ?ChatHistoryReasoningFilterInterface $chatHistoryReasoningFilter = null
     ) {
     }
@@ -35,6 +39,8 @@ class GatewayChatHistoryFactory implements GatewayChatHistoryFactoryInterface
             (string)$chatSessionRequestTransfer->getConversationReference(),
             $this->extractSerializedMessages($chatSessionResponseTransfer),
             $chatSessionResponseTransfer->getContextWindow() ?? static::DEFAULT_CONTEXT_WINDOW,
+            $this->historyTrimmer,
+            $this->messageDeserializer,
             $this->chatHistoryReasoningFilter,
             $chatSessionResponseTransfer->getAiConfiguration()?->getProviderName(),
             $this->extractModelName($chatSessionResponseTransfer),

@@ -7,7 +7,7 @@
 
 namespace Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ChatHistoryResolver;
 
-use NeuronAI\Chat\History\ChatHistoryInterface;
+use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryInterface;
 
 interface ChatHistoryResolverInterface
 {

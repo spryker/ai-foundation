@@ -21,6 +21,8 @@ class ChatHistoryReasoningFilter implements ChatHistoryReasoningFilterInterface
 
     protected const string MESSAGE_KEY_CONTENT = 'content';
 
+    protected const string MESSAGE_KEY_METADATA = '__meta';
+
     protected const string CONTENT_BLOCK_KEY_TYPE = 'type';
 
     protected const string CONTENT_BLOCK_KEY_META = 'meta';
@@ -69,8 +71,10 @@ class ChatHistoryReasoningFilter implements ChatHistoryReasoningFilterInterface
      */
     protected function isMessageOrigin(array $serializedMessage, string $providerName, ?string $modelName): bool
     {
-        return ($serializedMessage[static::MESSAGE_METADATA_KEY_PROVIDER_NAME] ?? null) === $providerName
-            && ($serializedMessage[static::MESSAGE_METADATA_KEY_MODEL_NAME] ?? null) === $modelName;
+        $metadata = $this->getMetadata($serializedMessage);
+
+        return ($metadata[static::MESSAGE_METADATA_KEY_PROVIDER_NAME] ?? null) === $providerName
+            && ($metadata[static::MESSAGE_METADATA_KEY_MODEL_NAME] ?? null) === $modelName;
     }
 
     /**
@@ -94,22 +98,23 @@ class ChatHistoryReasoningFilter implements ChatHistoryReasoningFilterInterface
     protected function recalculateToolPositions(array $serializedMessage): array
     {
         $contentBlocks = $this->getContentBlocks($serializedMessage);
+        $metadata = $this->getMetadata($serializedMessage);
 
         foreach (static::REASONING_METADATA_KEYS_TO_TOOL_POSITIONS_METADATA_KEYS as $reasoningMetadataKey => $toolPositionsMetadataKey) {
-            if ($toolPositionsMetadataKey === null || !is_array($serializedMessage[$toolPositionsMetadataKey] ?? null)) {
+            if ($toolPositionsMetadataKey === null || !is_array($metadata[$toolPositionsMetadataKey] ?? null)) {
                 continue;
             }
 
-            $redactedReasoning = $serializedMessage[$reasoningMetadataKey] ?? [];
+            $redactedReasoning = $metadata[$reasoningMetadataKey] ?? [];
 
-            $serializedMessage[$toolPositionsMetadataKey] = $this->calculateToolPositionsWithoutReasoning(
+            $metadata[$toolPositionsMetadataKey] = $this->calculateToolPositionsWithoutReasoning(
                 $contentBlocks,
                 is_array($redactedReasoning) ? $redactedReasoning : [],
-                $serializedMessage[$toolPositionsMetadataKey],
+                $metadata[$toolPositionsMetadataKey],
             );
         }
 
-        return $serializedMessage;
+        return $this->replaceMetadata($serializedMessage, $metadata);
     }
 
     /**
@@ -193,7 +198,45 @@ class ChatHistoryReasoningFilter implements ChatHistoryReasoningFilterInterface
      */
     protected function removeReasoningMetadata(array $serializedMessage): array
     {
-        return array_diff_key($serializedMessage, static::REASONING_METADATA_KEYS_TO_TOOL_POSITIONS_METADATA_KEYS);
+        return $this->replaceMetadata(
+            $serializedMessage,
+            array_diff_key($this->getMetadata($serializedMessage), static::REASONING_METADATA_KEYS_TO_TOOL_POSITIONS_METADATA_KEYS),
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $serializedMessage
+     *
+     * @return array<string, mixed>
+     */
+    protected function getMetadata(array $serializedMessage): array
+    {
+        return $this->hasNestedMetadata($serializedMessage) ? $serializedMessage[static::MESSAGE_KEY_METADATA] : $serializedMessage;
+    }
+
+    /**
+     * @param array<string, mixed> $serializedMessage
+     * @param array<string, mixed> $metadata
+     *
+     * @return array<string, mixed>
+     */
+    protected function replaceMetadata(array $serializedMessage, array $metadata): array
+    {
+        if (!$this->hasNestedMetadata($serializedMessage)) {
+            return $metadata;
+        }
+
+        $serializedMessage[static::MESSAGE_KEY_METADATA] = $metadata;
+
+        return $serializedMessage;
+    }
+
+    /**
+     * @param array<string, mixed> $serializedMessage
+     */
+    protected function hasNestedMetadata(array $serializedMessage): bool
+    {
+        return is_array($serializedMessage[static::MESSAGE_KEY_METADATA] ?? null);
     }
 
     protected function removeContentBlockReasoningMetadata(mixed $contentBlock): mixed

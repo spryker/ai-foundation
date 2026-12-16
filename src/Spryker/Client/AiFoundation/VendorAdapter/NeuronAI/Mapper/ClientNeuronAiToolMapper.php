@@ -10,11 +10,11 @@ declare(strict_types=1);
 namespace Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\Mapper;
 
 use NeuronAI\Tools\PropertyType;
-use NeuronAI\Tools\Tool;
 use NeuronAI\Tools\ToolInterface;
 use NeuronAI\Tools\ToolProperty;
 use Spryker\Client\AiFoundationExtension\Dependency\Tools\ToolParameterInterface;
 use Spryker\Client\AiFoundationExtension\Dependency\Tools\ToolPluginInterface;
+use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\Tool\CallableTool;
 
 class ClientNeuronAiToolMapper implements ClientNeuronAiToolMapperInterface
 {
@@ -36,18 +36,15 @@ class ClientNeuronAiToolMapper implements ClientNeuronAiToolMapperInterface
 
     protected function mapToolToNeuronTool(ToolPluginInterface $tool): ToolInterface
     {
-        $neuronTool = new Tool(
+        $neuronTool = new CallableTool(
             name: $tool->getName(),
             description: $tool->getDescription(),
+            callback: static fn (mixed ...$arguments): mixed => $tool->execute(...$arguments),
         );
 
         foreach ($tool->getParameters() as $parameter) {
             $neuronTool->addProperty($this->mapParameterToToolProperty($parameter));
         }
-
-        $neuronTool->setCallable(function (...$arguments) use ($tool) {
-            return $tool->execute(...$arguments);
-        });
 
         return $neuronTool;
     }

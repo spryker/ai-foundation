@@ -14,9 +14,11 @@ use Generated\Shared\Transfer\AiConfigurationTransfer;
 use Generated\Shared\Transfer\ChatSessionRequestTransfer;
 use Generated\Shared\Transfer\ChatSessionResponseTransfer;
 use Generated\Shared\Transfer\ConversationHistoryTransfer;
+use NeuronAI\Chat\History\HistoryTrimmer;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\ContentBlocks\ReasoningContent;
 use NeuronAI\Chat\Messages\ContentBlocks\TextContent;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use NeuronAI\Chat\Messages\UserMessage;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\GatewayChatHistoryFactory;
 use Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface;
@@ -241,13 +243,19 @@ class GatewayChatHistoryFactoryTest extends Unit
 
     protected function createFactory(): GatewayChatHistoryFactory
     {
-        return new GatewayChatHistoryFactory($this->createMock(AiFoundationStubInterface::class));
+        return new GatewayChatHistoryFactory(
+            $this->createMock(AiFoundationStubInterface::class),
+            new HistoryTrimmer(),
+            new MessageDeserializer(),
+        );
     }
 
     protected function createFactoryWithReasoningFilter(): GatewayChatHistoryFactory
     {
         return new GatewayChatHistoryFactory(
             $this->createMock(AiFoundationStubInterface::class),
+            new HistoryTrimmer(),
+            new MessageDeserializer(),
             new ChatHistoryReasoningFilter(),
         );
     }

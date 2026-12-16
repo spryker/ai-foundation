@@ -11,8 +11,10 @@ use Codeception\Test\Unit;
 use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptRequestTransfer;
 use NeuronAI\Chat\Messages\AssistantMessage;
+use NeuronAI\Chat\Messages\Message;
 use NeuronAI\Chat\Messages\Usage;
 use NeuronAI\Providers\AIProviderInterface;
+use NeuronAI\Providers\ProviderResponse;
 use RuntimeException;
 use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Zed\AiFoundation\AiFoundationConfig;
@@ -144,7 +146,7 @@ class AiFoundationFacadeStructuredResponseTest extends Unit
                     return true;
                 }),
             )
-            ->willReturn(new AssistantMessage($this->createValidStructuredResponseJson()));
+            ->willReturn(new ProviderResponse(new AssistantMessage($this->createValidStructuredResponseJson())));
 
         $facade = $this->createFacadeWithMockedProvider($mockProvider);
 
@@ -230,7 +232,7 @@ class AiFoundationFacadeStructuredResponseTest extends Unit
 
         $mockProvider->expects($this->exactly($maxRetries))
             ->method('structured')
-            ->willReturn(new AssistantMessage('invalid json'));
+            ->willReturn(new ProviderResponse(new AssistantMessage('invalid json')));
 
         $facade = $this->createFacadeWithMockedProvider($mockProvider);
 
@@ -259,8 +261,8 @@ class AiFoundationFacadeStructuredResponseTest extends Unit
         $mockProvider->expects($this->exactly($maxRetries))
             ->method('structured')
             ->willReturnOnConsecutiveCalls(
-                new AssistantMessage('invalid json'),
-                $validResponse,
+                new ProviderResponse(new AssistantMessage('invalid json')),
+                new ProviderResponse($validResponse),
             );
 
         $facade = $this->createFacadeWithMockedProvider($mockProvider);
@@ -500,7 +502,7 @@ class AiFoundationFacadeStructuredResponseTest extends Unit
     {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
-        $mockProvider->method('structured')->willReturn(new AssistantMessage($responseJson));
+        $mockProvider->method('structured')->willReturn(new ProviderResponse(new AssistantMessage($responseJson)));
 
         return $mockProvider;
     }
@@ -514,7 +516,7 @@ class AiFoundationFacadeStructuredResponseTest extends Unit
         $mockProvider->method('systemPrompt')->willReturnSelf();
         $mockProvider->expects($this->exactly(count($messages)))
             ->method('structured')
-            ->willReturnOnConsecutiveCalls(...$messages);
+            ->willReturnOnConsecutiveCalls(...array_map(static fn (Message $message): ProviderResponse => new ProviderResponse($message), $messages));
 
         return $mockProvider;
     }

@@ -16,7 +16,8 @@ use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\ToolCallMessage;
 use NeuronAI\Chat\Messages\Usage;
 use NeuronAI\Providers\AIProviderInterface;
-use NeuronAI\Tools\Tool;
+use NeuronAI\Providers\ProviderResponse;
+use NeuronAI\Tools\ToolCall;
 use Orm\Zed\AiFoundation\Persistence\SpyAiInteractionLog;
 use Orm\Zed\AiFoundation\Persistence\SpyAiInteractionLogQuery;
 use ReflectionClass;
@@ -268,40 +269,37 @@ class AiFoundationFacadeAuditLogTest extends Unit
         return $this->createFacadeWithMockedProvider($mockResponse);
     }
 
-    protected function createTestTool(): Tool
+    protected function createTestTool(): ToolPluginInterface
     {
-        $tool = new Tool(
-            name: static::TEST_TOOL_NAME,
-            description: 'A test calculator tool',
-        );
+        $toolPlugin = $this->createMock(ToolPluginInterface::class);
+        $toolPlugin->method('getName')->willReturn(static::TEST_TOOL_NAME);
+        $toolPlugin->method('getDescription')->willReturn('A test calculator tool that adds two numbers');
+        $toolPlugin->method('getParameters')->willReturn([]);
+        $toolPlugin->method('execute')->willReturn(static::TEST_TOOL_RESULT);
 
-        $tool->setCallable(function (): string {
-            return static::TEST_TOOL_RESULT;
-        });
-
-        return $tool;
+        return $toolPlugin;
     }
 
-    protected function createMockProviderWithToolCall(Tool $tool): AIProviderInterface
+    protected function createMockProviderWithToolCall(ToolPluginInterface $toolPlugin): AIProviderInterface
     {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
         $mockProvider->method('setTools')->willReturnSelf();
         $mockProvider->method('chat')->willReturnOnConsecutiveCalls(
-            new ToolCallMessage('Calling tool', [$tool]),
-            new AssistantMessage(static::TEST_ASSISTANT_RESPONSE),
+            new ProviderResponse(new ToolCallMessage('Calling tool', [new ToolCall($toolPlugin->getName())])),
+            new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)),
         );
 
         return $mockProvider;
     }
 
     /**
-     * @param array<\NeuronAI\Tools\Tool> $tools
+     * @param array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolPluginInterface> $toolPlugins
      * @param array<\Spryker\Zed\AiFoundation\Dependency\Plugin\PostToolCallPluginInterface> $postToolCallPlugins
      */
     protected function createFacadeWithMockedProviderToolCallPlugins(
         AIProviderInterface $mockProvider,
-        array $tools,
+        array $toolPlugins,
         array $postToolCallPlugins,
     ): AiFoundationFacadeInterface {
         $mockProviderResolver = $this->createMock(ProviderResolverInterface::class);
@@ -313,7 +311,7 @@ class AiFoundationFacadeAuditLogTest extends Unit
             toolMapper: $this->tester->getFactory()->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->createMockChatHistoryResolver(),
             aiConfigurations: $this->createMockConfig()->getAiConfigurations(),
-            aiToolSetPlugins: $this->convertToolsToToolSets($tools),
+            aiToolSetPlugins: $this->createToolSets($toolPlugins),
             postPromptPlugins: $this->tester->getFactory()->getPostPromptPlugins(),
             postToolCallPlugins: $postToolCallPlugins,
         );
@@ -327,28 +325,14 @@ class AiFoundationFacadeAuditLogTest extends Unit
     }
 
     /**
-     * @param array<\NeuronAI\Tools\Tool> $tools
+     * @param array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolPluginInterface> $toolPlugins
      *
      * @return array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolSetPluginInterface>
      */
-    protected function convertToolsToToolSets(array $tools): array
+    protected function createToolSets(array $toolPlugins): array
     {
-        if (count($tools) === 0) {
+        if ($toolPlugins === []) {
             return [];
-        }
-
-        $toolPlugins = [];
-
-        foreach ($tools as $tool) {
-            $tool->execute();
-
-            $plugin = $this->createMock(ToolPluginInterface::class);
-            $plugin->method('getName')->willReturn($tool->getName());
-            $plugin->method('getDescription')->willReturn($tool->getDescription());
-            $plugin->method('getParameters')->willReturn([]);
-            $plugin->method('execute')->willReturn($tool->getResult());
-
-            $toolPlugins[] = $plugin;
         }
 
         $toolSetPlugin = $this->createMock(ToolSetPluginInterface::class);
@@ -371,7 +355,7 @@ class AiFoundationFacadeAuditLogTest extends Unit
 
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
-        $mockProvider->method('chat')->willReturn($mockResponse);
+        $mockProvider->method('chat')->willReturn(new ProviderResponse($mockResponse));
 
         $mockProviderResolver = $this->createMock(ProviderResolverInterface::class);
         $mockProviderResolver->method('resolve')->willReturn($mockProvider);

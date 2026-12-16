@@ -9,6 +9,9 @@ declare(strict_types=1);
 
 namespace Spryker\Zed\AiFoundation\Business;
 
+use NeuronAI\Chat\History\HistoryTrimmer;
+use NeuronAI\Chat\History\HistoryTrimmerInterface;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use Spryker\Service\AiFoundation\AiFoundationServiceInterface;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilter;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilterInterface;
@@ -136,8 +139,20 @@ class AiFoundationBusinessFactory extends AbstractBusinessFactory
             repository: $this->getRepository(),
             messageMapper: $this->createNeuronAiMessageMapper(),
             config: $this->getConfig(),
+            historyTrimmer: $this->createHistoryTrimmer(),
+            messageDeserializer: $this->createMessageDeserializer(),
             chatHistoryReasoningFilter: $this->createChatHistoryReasoningFilter(),
         );
+    }
+
+    public function createHistoryTrimmer(): HistoryTrimmerInterface
+    {
+        return new HistoryTrimmer();
+    }
+
+    public function createMessageDeserializer(): MessageDeserializer
+    {
+        return new MessageDeserializer();
     }
 
     public function createChatHistoryReasoningFilter(): ChatHistoryReasoningFilterInterface

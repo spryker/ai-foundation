@@ -10,13 +10,18 @@ declare(strict_types=1);
 namespace SprykerTest\Zed\AiFoundation\Business\NeuronAi;
 
 use Codeception\Test\Unit;
+use Generated\Shared\Transfer\ConversationHistoryCollectionRequestTransfer;
+use Generated\Shared\Transfer\ConversationHistoryTransfer;
 use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptRequestTransfer;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\ContentBlocks\ReasoningContent;
 use NeuronAI\Chat\Messages\ContentBlocks\TextContent;
 use NeuronAI\Chat\Messages\Message;
+use NeuronAI\Chat\Messages\ToolCallMessage;
+use NeuronAI\Chat\Messages\ToolResultMessage;
 use NeuronAI\Providers\AIProviderInterface;
+use NeuronAI\Providers\ProviderResponse;
 use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Zed\AiFoundation\AiFoundationDependencyProvider;
 use Spryker\Zed\AiFoundation\Business\AiFoundationFacadeInterface;
@@ -44,6 +49,20 @@ class AiFoundationFacadeConversationHistoryReasoningTest extends Unit
     protected const string AI_CONFIGURATION_ANTHROPIC_OTHER_MODEL = 'test_anthropic_other_model';
 
     protected const string AI_CONFIGURATION_OPENAI = 'test_openai';
+
+    protected const string AI_CONFIGURATION_NEURON_AI_3 = 'test_neuron_ai_3';
+
+    protected const string NEURON_AI_3_CONVERSATION_FILE = 'neuron-ai-3-conversation.json';
+
+    protected const string NEURON_AI_3_MODEL_NAME = 'test-model';
+
+    protected const int NEURON_AI_3_MESSAGE_COUNT = 4;
+
+    protected const array NEURON_AI_3_TOOL_INPUTS = ['number' => 42];
+
+    protected const array NEURON_AI_3_REDACTED_THINKING = [1 => 'cmVk'];
+
+    protected const string NEURON_AI_3_TOOL_RESULT = '42';
 
     protected const string MODEL_NAME = 'claude-test-model';
 
@@ -158,6 +177,41 @@ class AiFoundationFacadeConversationHistoryReasoningTest extends Unit
         $this->assertSame(static::MODEL_NAME, $previousAssistantMessage->getMetadata(static::METADATA_KEY_MODEL_NAME));
     }
 
+    public function testGivenConversationStoredByNeuronAi3WhenPromptingThenProviderReceivesCompleteHistoryAndConversationContinues(): void
+    {
+        // Arrange
+        $facade = $this->createFacadeWithRecordingProvider();
+        $conversationReference = $this->generateConversationReference();
+        $facade->saveConversationHistoryCollection($this->createNeuronAi3ConversationHistoryCollectionRequest($conversationReference));
+
+        // Act
+        $promptResponseTransfer = $facade->prompt($this->createPromptRequest($conversationReference, static::AI_CONFIGURATION_NEURON_AI_3, static::FIRST_PROMPT));
+        $facade->prompt($this->createPromptRequest($conversationReference, static::AI_CONFIGURATION_NEURON_AI_3, static::SECOND_PROMPT));
+
+        // Assert
+        $this->assertTrue($promptResponseTransfer->getIsSuccessful());
+        $this->assertCount(static::NEURON_AI_3_MESSAGE_COUNT + 1, $this->providerCalls[0]);
+        $this->assertCount(static::NEURON_AI_3_MESSAGE_COUNT + 3, $this->providerCalls[1]);
+
+        foreach ($this->providerCalls as $messages) {
+            $this->assertInstanceOf(ToolCallMessage::class, $messages[1]);
+            $this->assertSame(static::REASONING_SIGNATURE, $messages[1]->getReasoning()?->id);
+            $this->assertSame(static::NEURON_AI_3_REDACTED_THINKING, $messages[1]->getMetadata(static::METADATA_KEY_ANTHROPIC_REDACTED_THINKING));
+            $this->assertSame(static::NEURON_AI_3_TOOL_INPUTS, $messages[1]->getToolCalls()[0]->getInputs());
+            $this->assertInstanceOf(ToolResultMessage::class, $messages[2]);
+            $this->assertSame(static::NEURON_AI_3_TOOL_RESULT, $messages[2]->getToolCalls()[0]->getResult());
+        }
+    }
+
+    protected function createNeuronAi3ConversationHistoryCollectionRequest(string $conversationReference): ConversationHistoryCollectionRequestTransfer
+    {
+        return (new ConversationHistoryCollectionRequestTransfer())->addConversationHistory(
+            (new ConversationHistoryTransfer())
+                ->setConversationReference($conversationReference)
+                ->setOriginalMessages((string)file_get_contents(codecept_data_dir(static::NEURON_AI_3_CONVERSATION_FILE))),
+        );
+    }
+
     protected function getPreviousAssistantMessageOfLastProviderCall(): Message
     {
         $this->assertNotEmpty($this->providerCalls);
@@ -200,10 +254,10 @@ class AiFoundationFacadeConversationHistoryReasoningTest extends Unit
     {
         $providerMock = $this->createMock(AIProviderInterface::class);
         $providerMock->method('systemPrompt')->willReturnSelf();
-        $providerMock->method('chat')->willReturnCallback(function (Message ...$messages): Message {
+        $providerMock->method('chat')->willReturnCallback(function (Message ...$messages): ProviderResponse {
             $this->providerCalls[] = $messages;
 
-            return $this->createAnswerWithReasoning();
+            return new ProviderResponse($this->createAnswerWithReasoning());
         });
 
         return $providerMock;
@@ -228,6 +282,7 @@ class AiFoundationFacadeConversationHistoryReasoningTest extends Unit
         return [
             static::AI_CONFIGURATION_ANTHROPIC => $this->createAiConfiguration(AiFoundationConstants::PROVIDER_ANTHROPIC, static::MODEL_NAME),
             static::AI_CONFIGURATION_ANTHROPIC_OTHER_MODEL => $this->createAiConfiguration(AiFoundationConstants::PROVIDER_ANTHROPIC, static::MODEL_NAME_OTHER),
+            static::AI_CONFIGURATION_NEURON_AI_3 => $this->createAiConfiguration(AiFoundationConstants::PROVIDER_ANTHROPIC, static::NEURON_AI_3_MODEL_NAME),
             static::AI_CONFIGURATION_OPENAI => $this->createAiConfiguration(AiFoundationConstants::PROVIDER_OPENAI, static::MODEL_NAME_OPENAI),
         ];
     }

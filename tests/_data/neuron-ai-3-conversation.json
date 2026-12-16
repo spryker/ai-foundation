@@ -1,0 +1,95 @@
+[
+    {
+        "__id": "msg_7538887864203296768",
+        "role": "user",
+        "content": [
+            {
+                "type": "text",
+                "content": "Hello there",
+                "meta": []
+            }
+        ]
+    },
+    {
+        "__id": "msg_7538887864526258176",
+        "anthropic_redacted_thinking": {
+            "1": "cmVk"
+        },
+        "anthropic_tool_positions": [
+            3
+        ],
+        "ai_provider_name": "anthropic",
+        "ai_model_name": "test-model",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "reasoning",
+                "content": "Thinking about the answer",
+                "meta": [],
+                "id": "reasoning-signature"
+            },
+            {
+                "type": "text",
+                "content": "Let me calculate",
+                "meta": []
+            }
+        ],
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cached_input_tokens": 0,
+            "reasoning_tokens": 0
+        },
+        "type": "tool_call",
+        "tools": [
+            {
+                "callId": "tool-call-id",
+                "name": "test_calculator",
+                "description": "A test calculator tool.",
+                "parameters": [],
+                "inputs": {
+                    "number": 42
+                },
+                "result": null
+            }
+        ]
+    },
+    {
+        "__id": "msg_7538887864601755648",
+        "role": "user",
+        "content": [],
+        "type": "tool_call_result",
+        "tools": [
+            {
+                "callId": "tool-call-id",
+                "name": "test_calculator",
+                "description": "A test calculator tool.",
+                "parameters": [],
+                "inputs": {
+                    "number": 42
+                },
+                "result": "42"
+            }
+        ]
+    },
+    {
+        "__id": "msg_7538887864601755649",
+        "stop_reason": "stop",
+        "ai_provider_name": "anthropic",
+        "ai_model_name": "test-model",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "text",
+                "content": "The result is 42",
+                "meta": []
+            }
+        ],
+        "usage": {
+            "input_tokens": 20,
+            "output_tokens": 7,
+            "cached_input_tokens": 0,
+            "reasoning_tokens": 0
+        }
+    }
+]

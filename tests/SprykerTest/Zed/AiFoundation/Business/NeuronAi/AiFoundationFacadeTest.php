@@ -14,8 +14,12 @@ use Codeception\Test\Unit;
 use Generated\Shared\Transfer\AttachmentTransfer;
 use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptRequestTransfer;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware as GuzzleMiddleware;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\Response;
 use InvalidArgumentException;
 use NeuronAI\Chat\Enums\SourceType;
 use NeuronAI\Chat\Messages\AssistantMessage;
@@ -25,9 +29,15 @@ use NeuronAI\Chat\Messages\ContentBlocks\ReasoningContent;
 use NeuronAI\Chat\Messages\ContentBlocks\TextContent;
 use NeuronAI\Chat\Messages\Message;
 use NeuronAI\Chat\Messages\Usage;
+use NeuronAI\Chat\Messages\UserMessage;
+use NeuronAI\HttpClient\Curl\CurlHttpClient;
+use NeuronAI\HttpClient\Guzzle\GuzzleHttpClient;
+use NeuronAI\HttpClient\HttpClientInterface;
 use NeuronAI\Providers\AIProviderInterface;
 use NeuronAI\Providers\AWS\BedrockRuntime;
+use NeuronAI\Providers\HuggingFace\InferenceProvider;
 use NeuronAI\Providers\OpenAI\Responses\OpenAIResponses;
+use NeuronAI\Providers\ProviderResponse;
 use ReflectionProperty;
 use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Zed\AiFoundation\AiFoundationConfig;
@@ -71,6 +81,10 @@ class AiFoundationFacadeTest extends Unit
     protected const string TEST_USER_MESSAGE = 'Hello, AI!';
 
     protected const string TEST_ASSISTANT_RESPONSE = 'Hello! How can I help you today?';
+
+    protected const float DEFAULT_HTTP_TIMEOUT = 60.0;
+
+    protected const float DEFAULT_HTTP_CONNECT_TIMEOUT = 10.0;
 
     protected const string TEST_BEDROCK_MODEL = 'eu.anthropic.claude-sonnet-4-20250514-v1:0';
 
@@ -117,7 +131,7 @@ class AiFoundationFacadeTest extends Unit
 
         $mockProvider->expects($this->once())
             ->method('chat')
-            ->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+            ->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         $facade = $this->createFacadeWithMockedProvider($mockProvider);
 
@@ -140,7 +154,7 @@ class AiFoundationFacadeTest extends Unit
 
                 return true;
             }))
-            ->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+            ->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         $facade = $this->createFacadeWithMockedProvider($mockProvider);
 
@@ -161,7 +175,7 @@ class AiFoundationFacadeTest extends Unit
 
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
-        $mockProvider->method('chat')->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+        $mockProvider->method('chat')->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         $mockProviderResolver = $this->createMock(ProviderResolverInterface::class);
         $mockProviderResolver->expects($this->once())
@@ -191,7 +205,7 @@ class AiFoundationFacadeTest extends Unit
 
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
-        $mockProvider->method('chat')->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+        $mockProvider->method('chat')->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         $mockProviderResolver = $this->createMock(ProviderResolverInterface::class);
         $mockProviderResolver->expects($this->once())
@@ -317,6 +331,140 @@ class AiFoundationFacadeTest extends Unit
                 ],
             ],
         ];
+    }
+
+    /**
+     * @dataProvider providerResolvingDataProvider
+     *
+     * @param array<string, mixed> $providerConfig
+     */
+    public function testGivenTypicalConfigWhenResolvingThenProviderOfConfiguredModelIsCreated(string $providerName, array $providerConfig): void
+    {
+        // Act
+        $provider = (new ProviderResolver())->resolve($providerName, $providerConfig);
+
+        // Assert
+        $this->assertStringStartsWith($providerConfig['model'], $provider->getModel());
+    }
+
+    /**
+     * @dataProvider provideHttpClientProviders
+     *
+     * @param array<string, mixed> $providerConfig
+     */
+    public function testGivenConfigWithoutHttpOptionsWhenResolvingThenHttpClientHasDefaultTimeouts(string $providerName, array $providerConfig): void
+    {
+        // Act
+        $httpClient = $this->getHttpClient((new ProviderResolver())->resolve($providerName, $providerConfig));
+
+        // Assert
+        $this->assertInstanceOf(GuzzleHttpClient::class, $httpClient);
+        $this->assertSame(static::DEFAULT_HTTP_TIMEOUT, (new ReflectionProperty(GuzzleHttpClient::class, 'timeout'))->getValue($httpClient));
+        $this->assertSame(static::DEFAULT_HTTP_CONNECT_TIMEOUT, (new ReflectionProperty(GuzzleHttpClient::class, 'connectTimeout'))->getValue($httpClient));
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public function provideHttpClientProviders(): array
+    {
+        return array_filter(
+            $this->providerResolvingDataProvider(),
+            static fn (array $providerData): bool => $providerData['providerName'] !== AiFoundationConstants::PROVIDER_BEDROCK,
+        );
+    }
+
+    public function testGivenConfigWithHttpClientWhenResolvingThenThatHttpClientIsUsed(): void
+    {
+        // Arrange
+        $httpClient = new CurlHttpClient();
+        $config = ['key' => 'sk-test-key', 'model' => 'gpt-4o', 'httpClient' => $httpClient];
+
+        // Act
+        $provider = (new ProviderResolver())->resolve(AiFoundationConstants::PROVIDER_OPENAI, $config);
+
+        // Assert
+        $this->assertInstanceOf(CurlHttpClient::class, $this->getHttpClient($provider));
+    }
+
+    public function testGivenAzureOpenAiConfigWithVersionWhenPromptingThenRequestIsSentToVersionlessApi(): void
+    {
+        // Arrange
+        $sentRequests = [];
+        $handlerStack = HandlerStack::create(new MockHandler([new Response(body: (string)json_encode([
+            'choices' => [['finish_reason' => 'stop', 'message' => ['role' => 'assistant', 'content' => static::TEST_ASSISTANT_RESPONSE]]],
+        ]))]));
+        $handlerStack->push(GuzzleMiddleware::history($sentRequests));
+        $config = $this->providerResolvingDataProvider()['Azure OpenAI provider']['providerConfig'];
+        $config['httpOptions'] = ['handler' => $handlerStack];
+
+        // Act
+        $providerResponse = (new ProviderResolver())->resolve(AiFoundationConstants::PROVIDER_AZURE_OPEN_AI, $config)
+            ->chat(new UserMessage(static::TEST_USER_MESSAGE));
+
+        // Assert
+        $this->assertSame(static::TEST_ASSISTANT_RESPONSE, $providerResponse->message()->getContent());
+        $this->assertSame('https://test-resource.openai.azure.com/openai/v1/chat/completions', (string)$sentRequests[0]['request']->getUri());
+    }
+
+    /**
+     * @dataProvider provideHuggingFaceInferenceProviders
+     *
+     * @param array<string, mixed> $inferenceProviderConfig
+     */
+    public function testGivenHuggingFaceConfigWhenResolvingThenInferenceProviderIsHuggingFaceUnlessConfigured(
+        array $inferenceProviderConfig,
+        string $expectedModel
+    ): void {
+        // Arrange
+        $config = ['key' => 'hf-test-key', 'model' => 'test/model'] + $inferenceProviderConfig;
+
+        // Act
+        $provider = (new ProviderResolver())->resolve(AiFoundationConstants::PROVIDER_HUGGINGFACE, $config);
+
+        // Assert
+        $this->assertSame($expectedModel, $provider->getModel());
+    }
+
+    /**
+     * @return array<string, array<int, mixed>>
+     */
+    public function provideHuggingFaceInferenceProviders(): array
+    {
+        return [
+            'default' => [[], sprintf('test/model:%s', InferenceProvider::HF_INFERENCE->value)],
+            'configured' => [['inferenceProvider' => InferenceProvider::TOGETHER], sprintf('test/model:%s', InferenceProvider::TOGETHER->value)],
+        ];
+    }
+
+    public function testGivenEmptySystemPromptWhenPromptingThenNoSystemPromptIsSentToProvider(): void
+    {
+        // Arrange
+        $mockProvider = $this->createMock(AIProviderInterface::class);
+        $mockProvider->method('chat')->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
+        $mockProviderResolver = $this->createMock(ProviderResolverInterface::class);
+        $mockProviderResolver->method('resolve')->willReturn($mockProvider);
+        $facade = $this->createFacadeWithMockedProviderResolverAndConfig(
+            $mockProviderResolver,
+            static::TEST_AI_ENGINE,
+            AiFoundationConstants::PROVIDER_OLLAMA,
+            $this->providerResolvingDataProvider()['Ollama provider']['providerConfig'],
+            '',
+        );
+
+        // Expect
+        $mockProvider->expects($this->never())->method('systemPrompt');
+
+        // Act
+        $promptResponseTransfer = $facade->prompt($this->createPromptRequestTransfer());
+
+        // Assert
+        $this->assertTrue($promptResponseTransfer->getIsSuccessful());
+    }
+
+    protected function getHttpClient(AIProviderInterface $provider): HttpClientInterface
+    {
+        return (new ReflectionProperty($provider, 'httpClient'))->getValue($provider);
     }
 
     public function testResolveBedrockProviderWithTokenWiresBearerAuthAndTokenProvider(): void
@@ -644,7 +792,7 @@ class AiFoundationFacadeTest extends Unit
 
         $mockProvider->expects($this->once())
             ->method('chat')
-            ->willReturn($assistantMessage);
+            ->willReturn(new ProviderResponse($assistantMessage));
 
         $facade = $this->createFacadeWithMockedProvider($mockProvider);
 
@@ -815,7 +963,7 @@ class AiFoundationFacadeTest extends Unit
 
         $mockProvider->expects($this->once())
             ->method('chat')
-            ->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+            ->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         return $mockProvider;
     }
@@ -834,7 +982,7 @@ class AiFoundationFacadeTest extends Unit
             $this->assertSame($expectedSourceType, $attachmentBlocks[0]->sourceType);
 
             return true;
-        }))->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+        }))->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         return $mockProvider;
     }
@@ -850,7 +998,7 @@ class AiFoundationFacadeTest extends Unit
             $this->assertInstanceOf(ImageContent::class, $attachmentBlocks[1]);
 
             return true;
-        }))->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+        }))->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         return $mockProvider;
     }
@@ -865,7 +1013,7 @@ class AiFoundationFacadeTest extends Unit
             $this->assertSame('image/png', $attachmentBlocks[0]->mediaType);
 
             return true;
-        }))->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+        }))->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         return $mockProvider;
     }
@@ -879,7 +1027,7 @@ class AiFoundationFacadeTest extends Unit
             new TextContent(static::TEST_ASSISTANT_RESPONSE),
             new ImageContent('https://example.com/result.png', SourceType::URL, 'image/png'),
         ]);
-        $mockProvider->method('chat')->willReturn($assistantMessage);
+        $mockProvider->method('chat')->willReturn(new ProviderResponse($assistantMessage));
 
         return $mockProvider;
     }
@@ -893,7 +1041,7 @@ class AiFoundationFacadeTest extends Unit
             new TextContent(static::TEST_ASSISTANT_RESPONSE),
             new ImageContent('file-abc123', SourceType::ID, 'image/png'),
         ]);
-        $mockProvider->method('chat')->willReturn($assistantMessage);
+        $mockProvider->method('chat')->willReturn(new ProviderResponse($assistantMessage));
 
         return $mockProvider;
     }
@@ -908,7 +1056,7 @@ class AiFoundationFacadeTest extends Unit
             new ReasoningContent('Step 2: pick branch.'),
             new TextContent(static::TEST_ASSISTANT_RESPONSE),
         ]);
-        $mockProvider->method('chat')->willReturn($assistantMessage);
+        $mockProvider->method('chat')->willReturn(new ProviderResponse($assistantMessage));
 
         return $mockProvider;
     }
@@ -921,7 +1069,7 @@ class AiFoundationFacadeTest extends Unit
         $assistantMessage = new AssistantMessage([
             new ReasoningContent('Internal scratch pad only.'),
         ]);
-        $mockProvider->method('chat')->willReturn($assistantMessage);
+        $mockProvider->method('chat')->willReturn(new ProviderResponse($assistantMessage));
 
         return $mockProvider;
     }
@@ -937,7 +1085,7 @@ class AiFoundationFacadeTest extends Unit
             $this->assertSame($expectedFilename, $attachmentBlocks[0]->filename);
 
             return true;
-        }))->willReturn(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE));
+        }))->willReturn(new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)));
 
         return $mockProvider;
     }
@@ -951,7 +1099,7 @@ class AiFoundationFacadeTest extends Unit
             new TextContent(static::TEST_ASSISTANT_RESPONSE),
             new FileContent('https://example.com/user-manual.pdf', SourceType::URL, 'application/pdf', 'user-manual.pdf'),
         ]);
-        $mockProvider->method('chat')->willReturn($assistantMessage);
+        $mockProvider->method('chat')->willReturn(new ProviderResponse($assistantMessage));
 
         return $mockProvider;
     }
@@ -969,7 +1117,7 @@ class AiFoundationFacadeTest extends Unit
 
         $mockProvider->expects($this->once())
             ->method('chat')
-            ->willReturn($assistantMessage);
+            ->willReturn(new ProviderResponse($assistantMessage));
 
         return $mockProvider;
     }
@@ -989,7 +1137,7 @@ class AiFoundationFacadeTest extends Unit
 
         $mockProvider->expects($this->once())
             ->method('chat')
-            ->willReturn($assistantMessage);
+            ->willReturn(new ProviderResponse($assistantMessage));
 
         return $mockProvider;
     }
@@ -1065,13 +1213,14 @@ class AiFoundationFacadeTest extends Unit
         string $aiEngineName,
         string $providerName,
         array $providerConfig,
+        string $systemPrompt = self::TEST_SYSTEM_PROMPT,
     ): AiFoundationFacadeInterface {
         $config = $this->createMock(AiFoundationConfig::class);
         $config->method('getAiConfigurations')->willReturn([
             $aiEngineName => [
                 'provider_name' => $providerName,
                 'provider_config' => $providerConfig,
-                'system_prompt' => static::TEST_SYSTEM_PROMPT,
+                'system_prompt' => $systemPrompt,
             ],
         ]);
 

@@ -12,9 +12,13 @@ namespace SprykerTest\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory;
 use Codeception\Test\Unit;
 use Generated\Shared\Transfer\ConversationHistoryCollectionRequestTransfer;
 use Generated\Shared\Transfer\ConversationHistoryCollectionResponseTransfer;
+use NeuronAI\Chat\History\HistoryTrimmer;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\ContentBlocks\ReasoningContent;
 use NeuronAI\Chat\Messages\ContentBlocks\TextContent;
+use NeuronAI\Chat\Messages\MessageDeserializer;
+use NeuronAI\Chat\Messages\ToolCallMessage;
+use NeuronAI\Chat\Messages\ToolResultMessage;
 use NeuronAI\Chat\Messages\UserMessage;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\GatewayChatHistory;
 use Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface;
@@ -44,6 +48,14 @@ class GatewayChatHistoryTest extends Unit
     protected const string PROVIDER_NAME_BEDROCK = 'bedrock';
 
     protected const string PROVIDER_NAME_OPENAI_RESPONSES = 'openai_responses';
+
+    protected const string PROVIDER_NAME_ANTHROPIC = 'anthropic';
+
+    protected const string NEURON_AI_3_CONVERSATION_FILE = 'neuron-ai-3-conversation.json';
+
+    protected const array NEURON_AI_3_TOOL_INPUTS = ['number' => 42];
+
+    protected const string NEURON_AI_3_TOOL_RESULT = '42';
 
     protected const string MODEL_NAME = 'test-model';
 
@@ -196,6 +208,30 @@ class GatewayChatHistoryTest extends Unit
         );
     }
 
+    public function testGivenConversationStoredByNeuronAi3WhenContinuingThenHistoryIsCompleteAndReloadable(): void
+    {
+        // Arrange
+        $storedMessages = json_decode((string)file_get_contents(codecept_data_dir(static::NEURON_AI_3_CONVERSATION_FILE)), true);
+        $gatewayChatHistory = $this->createProviderAwareGatewayChatHistory(static::PROVIDER_NAME_ANTHROPIC, $storedMessages);
+
+        // Act
+        $gatewayChatHistory->addMessage(new UserMessage(static::MESSAGE_CONTENT));
+
+        // Assert
+        $reloadedMessages = $this->createProviderAwareGatewayChatHistory(
+            static::PROVIDER_NAME_ANTHROPIC,
+            [...$storedMessages, ...$this->serializeMessages(array_slice($gatewayChatHistory->getMessages(), count($storedMessages)))],
+        )->getMessages();
+
+        $this->assertCount(count($storedMessages) + 1, $reloadedMessages);
+        $this->assertInstanceOf(ToolCallMessage::class, $reloadedMessages[1]);
+        $this->assertSame(static::REASONING_SIGNATURE, $reloadedMessages[1]->getReasoning()?->id);
+        $this->assertSame(static::NEURON_AI_3_TOOL_INPUTS, $reloadedMessages[1]->getToolCalls()[0]->getInputs());
+        $this->assertInstanceOf(ToolResultMessage::class, $reloadedMessages[2]);
+        $this->assertSame(static::NEURON_AI_3_TOOL_RESULT, $reloadedMessages[2]->getToolCalls()[0]->getResult());
+        $this->assertSame(static::MESSAGE_CONTENT, $reloadedMessages[4]->getContent());
+    }
+
     public function testGivenReasoningOfAnotherProviderWhenConstructingGatewayChatHistoryThenReasoningIsRemoved(): void
     {
         // Arrange
@@ -266,6 +302,8 @@ class GatewayChatHistoryTest extends Unit
             static::CONVERSATION_REFERENCE,
             $serializedMessages,
             static::CONTEXT_WINDOW,
+            new HistoryTrimmer(),
+            new MessageDeserializer(),
         );
     }
 
@@ -287,6 +325,8 @@ class GatewayChatHistoryTest extends Unit
             static::CONVERSATION_REFERENCE,
             $serializedMessages,
             static::CONTEXT_WINDOW,
+            new HistoryTrimmer(),
+            new MessageDeserializer(),
             new ChatHistoryReasoningFilter(),
             $providerName,
             static::MODEL_NAME,

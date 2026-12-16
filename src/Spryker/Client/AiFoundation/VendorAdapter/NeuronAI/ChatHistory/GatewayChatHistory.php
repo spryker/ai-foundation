@@ -12,9 +12,11 @@ namespace Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory;
 use Generated\Shared\Transfer\ConversationHistoryCollectionRequestTransfer;
 use Generated\Shared\Transfer\ConversationHistoryCollectionResponseTransfer;
 use Generated\Shared\Transfer\ConversationHistoryTransfer;
-use NeuronAI\Chat\History\AbstractChatHistory;
+use NeuronAI\Chat\History\HistoryTrimmerInterface;
 use NeuronAI\Chat\Messages\Message;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface;
+use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\AbstractChatHistory;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilterInterface;
 use Spryker\Shared\Log\LoggerTrait;
 use Throwable;
@@ -38,11 +40,13 @@ class GatewayChatHistory extends AbstractChatHistory
         protected string $conversationReference,
         array $serializedMessages,
         int $contextWindow,
+        HistoryTrimmerInterface $historyTrimmer,
+        MessageDeserializer $messageDeserializer,
         protected ?ChatHistoryReasoningFilterInterface $chatHistoryReasoningFilter = null,
         protected ?string $providerName = null,
         protected ?string $modelName = null
     ) {
-        parent::__construct($contextWindow);
+        parent::__construct($contextWindow, $historyTrimmer, $messageDeserializer);
 
         $this->history = $this->deserializeMessages($this->removeForeignReasoning($serializedMessages));
         $this->bufferedMessages = $this->serializeHistory();
@@ -127,7 +131,7 @@ class GatewayChatHistory extends AbstractChatHistory
     protected function deserializeMessageOrNull(array $message, int $index): ?Message
     {
         try {
-            return parent::deserializeMessages([$message])[0] ?? null;
+            return $this->messageDeserializer->deserialize($message);
         } catch (Throwable $throwable) {
             $this->getLogger()->warning(
                 sprintf(

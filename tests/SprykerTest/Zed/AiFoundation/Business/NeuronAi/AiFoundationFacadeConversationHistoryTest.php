@@ -18,7 +18,8 @@ use NeuronAI\Chat\Messages\ContentBlocks\ReasoningContent;
 use NeuronAI\Chat\Messages\ContentBlocks\TextContent;
 use NeuronAI\Chat\Messages\ToolCallMessage;
 use NeuronAI\Providers\AIProviderInterface;
-use NeuronAI\Tools\Tool;
+use NeuronAI\Providers\ProviderResponse;
+use NeuronAI\Tools\ToolCall;
 use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Zed\AiFoundation\AiFoundationConfig;
 use Spryker\Zed\AiFoundation\AiFoundationDependencyProvider;
@@ -59,6 +60,8 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
 
     protected const string TEST_TOOL_RESULT = '42';
 
+    protected const int SMALL_CONTEXT_WINDOW = 10;
+
     protected AiFoundationBusinessTester $tester;
 
     protected ?AiFoundationFacadeInterface $facade = null;
@@ -95,6 +98,22 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
 
         // Assert
         $this->assertConversationHasMessageCount($conversationReference, 4);
+    }
+
+    public function testGivenSmallContextWindowWhenSendingSecondMessageThenOnlyLatestTurnStaysInHistory(): void
+    {
+        // Arrange
+        $conversationReference = $this->generateUniqueConversationReference();
+        $this->facade = $this->createFacadeWithMockedProvider(['context_window' => static::SMALL_CONTEXT_WINDOW]);
+        $this->facade->prompt($this->createPromptRequest($conversationReference, 'First message'));
+
+        // Act
+        $this->facade->prompt($this->createPromptRequest($conversationReference, 'Second message'));
+
+        // Assert
+        $this->assertConversationHasMessageCount($conversationReference, 2);
+        $messages = $this->retrieveConversationHistory($conversationReference)->getConversationHistories()->offsetGet(0)->getMessages();
+        $this->assertSame('Second message', $messages->offsetGet(0)->getContent());
     }
 
     public function testGivenConversationWithMessagesWhenRetrievingHistoryThenAllMessagesAreReturned(): void
@@ -384,13 +403,16 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
         );
     }
 
-    protected function createFacadeWithMockedProvider(): AiFoundationFacadeInterface
+    /**
+     * @param array<string, int> $conversationHistoryConfiguration
+     */
+    protected function createFacadeWithMockedProvider(array $conversationHistoryConfiguration = []): AiFoundationFacadeInterface
     {
         $mockProvider = $this->createMockProvider();
         $mockProviderResolver = $this->createMock(ProviderResolverInterface::class);
         $mockProviderResolver->method('resolve')->willReturn($mockProvider);
 
-        $config = $this->createMockConfig();
+        $config = $this->createMockConfig($conversationHistoryConfiguration);
 
         $neuronAiAdapter = new NeuronVendorAiAdapter(
             providerResolver: $mockProviderResolver,
@@ -419,20 +441,23 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
         $mockProvider->method('systemPrompt')->willReturnSelf();
 
         $mockProvider->method('chat')
-            ->willReturn(new AssistantMessage('Test response from AI'));
+            ->willReturn(new ProviderResponse(new AssistantMessage('Test response from AI')));
 
         $mockProvider->method('structured')
-            ->willReturn(new AssistantMessage(json_encode([
+            ->willReturn(new ProviderResponse(new AssistantMessage(json_encode([
                 'rand_string' => 'test-' . uniqid(),
                 'any_object' => ['key' => 'value'],
                 'array_of_strings' => ['test'],
                 'ai_response_paths' => [['path' => '/test/path.php']],
-            ])));
+            ]))));
 
         return $mockProvider;
     }
 
-    protected function createMockConfig(): AiFoundationConfig
+    /**
+     * @param array<string, int> $conversationHistoryConfiguration
+     */
+    protected function createMockConfig(array $conversationHistoryConfiguration = []): AiFoundationConfig
     {
         $config = $this->createMock(AiFoundationConfig::class);
 
@@ -445,10 +470,9 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
                         'model' => static::TEST_ANTHROPIC_MODEL,
                         'parameters' => [],
                     ],
+                    AiFoundationConstants::AI_CONVERSATION_HISTORY_CONFIG => $conversationHistoryConfiguration,
                 ],
             ]);
-
-        $config->method('getConversationHistoryContextWindow')->willReturn(10);
 
         return $config;
     }
@@ -503,18 +527,15 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
         );
     }
 
-    protected function createTestTool(): Tool
+    protected function createTestTool(): ToolPluginInterface
     {
-        $tool = new Tool(
-            name: static::TEST_TOOL_NAME,
-            description: 'A test calculator tool that adds two numbers',
-        );
+        $toolPlugin = $this->createMock(ToolPluginInterface::class);
+        $toolPlugin->method('getName')->willReturn(static::TEST_TOOL_NAME);
+        $toolPlugin->method('getDescription')->willReturn('A test calculator tool that adds two numbers');
+        $toolPlugin->method('getParameters')->willReturn([]);
+        $toolPlugin->method('execute')->willReturn(static::TEST_TOOL_RESULT);
 
-        $tool->setCallable(function (): string {
-            return static::TEST_TOOL_RESULT;
-        });
-
-        return $tool;
+        return $toolPlugin;
     }
 
     protected function createFacadeWithToolCall(): AiFoundationFacadeInterface
@@ -561,11 +582,11 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
     }
 
     /**
-     * @param array<\NeuronAI\Tools\Tool> $tools
+     * @param array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolPluginInterface> $toolPlugins
      */
     protected function createFacadeWithMockedProviderAndTools(
         AIProviderInterface $mockProvider,
-        array $tools,
+        array $toolPlugins,
     ): AiFoundationFacadeInterface {
         $mockProviderResolver = $this->createMock(ProviderResolverInterface::class);
         $mockProviderResolver->method('resolve')->willReturn($mockProvider);
@@ -578,7 +599,7 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
             toolMapper: $this->tester->getFactory()->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->tester->getFactory()->createNeuronAiChatHistoryResolver(),
             aiConfigurations: $config->getAiConfigurations(),
-            aiToolSetPlugins: $this->convertToolsToToolSets($tools),
+            aiToolSetPlugins: $this->createToolSets($toolPlugins),
             postPromptPlugins: [],
         );
 
@@ -593,25 +614,25 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
         return $this->tester->getFacade();
     }
 
-    protected function createMockProviderWithToolCall(Tool $tool): AIProviderInterface
+    protected function createMockProviderWithToolCall(ToolPluginInterface $toolPlugin): AIProviderInterface
     {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
         $mockProvider->method('setTools')->willReturnSelf();
 
-        $toolCallMessage = new ToolCallMessage('Calling tool', [$tool]);
+        $toolCallMessage = new ToolCallMessage('Calling tool', [new ToolCall($toolPlugin->getName())]);
         $finalMessage = new AssistantMessage('Tool executed successfully');
 
         $mockProvider->method('chat')
             ->willReturnOnConsecutiveCalls(
-                $toolCallMessage,
-                $finalMessage,
+                new ProviderResponse($toolCallMessage),
+                new ProviderResponse($finalMessage),
             );
 
         return $mockProvider;
     }
 
-    protected function createMockProviderWithToolCallCarryingReasoning(Tool $tool): AIProviderInterface
+    protected function createMockProviderWithToolCallCarryingReasoning(ToolPluginInterface $toolPlugin): AIProviderInterface
     {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
@@ -622,34 +643,34 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
                 new ReasoningContent('User wants arithmetic; calculator tool is the right choice.'),
                 new TextContent('I will use the calculator now.'),
             ],
-            [$tool],
+            [new ToolCall($toolPlugin->getName())],
         );
         $finalMessage = new AssistantMessage('Tool executed successfully');
 
         $mockProvider->method('chat')
             ->willReturnOnConsecutiveCalls(
-                $toolCallMessage,
-                $finalMessage,
+                new ProviderResponse($toolCallMessage),
+                new ProviderResponse($finalMessage),
             );
 
         return $mockProvider;
     }
 
-    protected function createMockProviderWithMultipleToolInvocations(Tool $tool): AIProviderInterface
+    protected function createMockProviderWithMultipleToolInvocations(ToolPluginInterface $toolPlugin): AIProviderInterface
     {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
         $mockProvider->method('setTools')->willReturnSelf();
 
-        $toolCallMessage1 = new ToolCallMessage('Calling tool first time', [$tool]);
-        $toolCallMessage2 = new ToolCallMessage('Calling tool second time', [$tool]);
+        $toolCallMessage1 = new ToolCallMessage('Calling tool first time', [new ToolCall($toolPlugin->getName())]);
+        $toolCallMessage2 = new ToolCallMessage('Calling tool second time', [new ToolCall($toolPlugin->getName())]);
         $finalMessage = new AssistantMessage('All tools executed successfully');
 
         $mockProvider->method('chat')
             ->willReturnOnConsecutiveCalls(
-                $toolCallMessage1,
-                $toolCallMessage2,
-                $finalMessage,
+                new ProviderResponse($toolCallMessage1),
+                new ProviderResponse($toolCallMessage2),
+                new ProviderResponse($finalMessage),
             );
 
         return $mockProvider;
@@ -658,41 +679,39 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
     /**
      * @param array<string, int> $arguments
      */
-    protected function createMockProviderWithToolCallAndArguments(Tool $tool, array $arguments): AIProviderInterface
+    protected function createMockProviderWithToolCallAndArguments(ToolPluginInterface $toolPlugin, array $arguments): AIProviderInterface
     {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
         $mockProvider->method('setTools')->willReturnSelf();
 
-        $tool->setInputs($arguments);
-
-        $toolCallMessage = new ToolCallMessage('Calling tool with arguments', [$tool]);
+        $toolCallMessage = new ToolCallMessage('Calling tool with arguments', [new ToolCall($toolPlugin->getName(), inputs: $arguments)]);
         $finalMessage = new AssistantMessage('Tool executed with arguments');
 
         $mockProvider->method('chat')
             ->willReturnOnConsecutiveCalls(
-                $toolCallMessage,
-                $finalMessage,
+                new ProviderResponse($toolCallMessage),
+                new ProviderResponse($finalMessage),
             );
 
         return $mockProvider;
     }
 
-    protected function createMockProviderWithToolCallAndFollowUp(Tool $tool): AIProviderInterface
+    protected function createMockProviderWithToolCallAndFollowUp(ToolPluginInterface $toolPlugin): AIProviderInterface
     {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
         $mockProvider->method('setTools')->willReturnSelf();
 
-        $toolCallMessage = new ToolCallMessage('Calling tool', [$tool]);
+        $toolCallMessage = new ToolCallMessage('Calling tool', [new ToolCall($toolPlugin->getName())]);
         $finalMessageAfterTool = new AssistantMessage('Tool executed successfully');
         $followUpMessage = new AssistantMessage('Follow-up message without tool');
 
         $mockProvider->method('chat')
             ->willReturnOnConsecutiveCalls(
-                $toolCallMessage,
-                $finalMessageAfterTool,
-                $followUpMessage,
+                new ProviderResponse($toolCallMessage),
+                new ProviderResponse($finalMessageAfterTool),
+                new ProviderResponse($followUpMessage),
             );
 
         return $mockProvider;
@@ -716,28 +735,14 @@ class AiFoundationFacadeConversationHistoryTest extends Unit
     }
 
     /**
-     * @param array<\NeuronAI\Tools\Tool> $tools
+     * @param array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolPluginInterface> $toolPlugins
      *
      * @return array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolSetPluginInterface>
      */
-    protected function convertToolsToToolSets(array $tools): array
+    protected function createToolSets(array $toolPlugins): array
     {
-        if (count($tools) === 0) {
+        if ($toolPlugins === []) {
             return [];
-        }
-
-        $toolPlugins = [];
-
-        foreach ($tools as $tool) {
-            $tool->execute();
-
-            $plugin = $this->createMock(ToolPluginInterface::class);
-            $plugin->method('getName')->willReturn($tool->getName());
-            $plugin->method('getDescription')->willReturn($tool->getDescription());
-            $plugin->method('getParameters')->willReturn([]);
-            $plugin->method('execute')->willReturn($tool->getResult());
-
-            $toolPlugins[] = $plugin;
         }
 
         $toolSetPlugin = $this->createMock(ToolSetPluginInterface::class);

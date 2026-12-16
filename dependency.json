@@ -1,5 +1,6 @@
 {
     "include": {
+        "spryker/guzzle": "Provides the HTTP client library that the NeuronAI Guzzle HTTP client needs.",
         "spryker/transfer": "Provides transfer objects definition with strict types and `::get*OrFail()` functionality."
     }
 }

@@ -13,12 +13,13 @@ use Generator;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\Message;
 use NeuronAI\Chat\Messages\Stream\Chunks\TextChunk;
+use NeuronAI\Chat\Messages\SystemMessage;
 use NeuronAI\Chat\Messages\ToolCallMessage;
 use NeuronAI\Chat\Messages\Usage;
 use NeuronAI\HttpClient\HttpClientInterface;
 use NeuronAI\Providers\AIProviderInterface;
-use NeuronAI\Providers\MessageMapperInterface;
-use NeuronAI\Providers\ToolMapperInterface;
+use NeuronAI\Providers\HandleWithTools;
+use NeuronAI\Providers\ProviderResponse;
 use RuntimeException;
 
 /**
@@ -29,7 +30,11 @@ use RuntimeException;
  */
 class ScriptedToolCallAiProvider implements AIProviderInterface
 {
+    use HandleWithTools;
+
     protected const string MESSAGE_ID = 'scripted-tool-call-message';
+
+    protected const string MODEL_NAME = 'scripted-model';
 
     protected const string ERROR_MESSAGE_NOT_SUPPORTED = 'The scripted provider only supports streaming.';
 
@@ -38,7 +43,7 @@ class ScriptedToolCallAiProvider implements AIProviderInterface
     protected int $streamCount = 0;
 
     /**
-     * @param array<int, array<int, \NeuronAI\Tools\ToolInterface>> $toolCallRounds
+     * @param array<int, array<int, \NeuronAI\Tools\ToolCall>> $toolCallRounds
      */
     public function __construct(
         protected array $toolCallRounds = [],
@@ -49,26 +54,22 @@ class ScriptedToolCallAiProvider implements AIProviderInterface
     ) {
     }
 
-    public function systemPrompt(?string $prompt): AIProviderInterface
-    {
-        return $this;
-    }
-
-    /**
-     * @param array<\NeuronAI\Tools\ToolInterface> $tools
-     */
-    public function setTools(array $tools): AIProviderInterface
+    public function systemPrompt(SystemMessage|string|null $prompt): AIProviderInterface
     {
         return $this;
     }
 
     public function stream(Message ...$messages): Generator
     {
-        $tools = $this->toolCallRounds[$this->streamCount] ?? null;
+        $toolCalls = $this->toolCallRounds[$this->streamCount] ?? null;
         $this->streamCount++;
 
-        if ($tools !== null) {
-            return $this->applyUsage(new ToolCallMessage(null, $tools), $this->toolCallUsage);
+        if ($toolCalls !== null) {
+            foreach ($toolCalls as $toolCall) {
+                $this->findTool($toolCall->getName());
+            }
+
+            return new ProviderResponse($this->applyUsage(new ToolCallMessage(null, $toolCalls), $this->toolCallUsage));
         }
 
         if ($this->isFinalRoundFailing) {
@@ -77,7 +78,7 @@ class ScriptedToolCallAiProvider implements AIProviderInterface
 
         yield new TextChunk(static::MESSAGE_ID, $this->finalAnswer);
 
-        return $this->applyUsage(new AssistantMessage($this->finalAnswer), $this->finalUsage);
+        return new ProviderResponse($this->applyUsage(new AssistantMessage($this->finalAnswer), $this->finalUsage));
     }
 
     protected function applyUsage(Message $message, ?Usage $usage): Message
@@ -94,7 +95,7 @@ class ScriptedToolCallAiProvider implements AIProviderInterface
         return $this->streamCount;
     }
 
-    public function chat(Message ...$messages): Message
+    public function chat(Message ...$messages): ProviderResponse
     {
         throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
     }
@@ -105,19 +106,14 @@ class ScriptedToolCallAiProvider implements AIProviderInterface
      *
      * @throws \RuntimeException
      */
-    public function structured(array|Message $messages, string $class, array $response_schema): Message
+    public function structured(array|Message $messages, string $class, array $response_schema): ProviderResponse
     {
         throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
     }
 
-    public function messageMapper(): MessageMapperInterface
+    public function getModel(): string
     {
-        throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
-    }
-
-    public function toolPayloadMapper(): ToolMapperInterface
-    {
-        throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
+        return static::MODEL_NAME;
     }
 
     public function setHttpClient(HttpClientInterface $client): AIProviderInterface

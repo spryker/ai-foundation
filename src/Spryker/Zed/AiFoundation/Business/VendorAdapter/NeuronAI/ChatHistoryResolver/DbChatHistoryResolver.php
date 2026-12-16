@@ -7,7 +7,9 @@
 
 namespace Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ChatHistoryResolver;
 
-use NeuronAI\Chat\History\ChatHistoryInterface;
+use NeuronAI\Chat\History\HistoryTrimmerInterface;
+use NeuronAI\Chat\Messages\MessageDeserializer;
+use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryInterface;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilterInterface;
 use Spryker\Zed\AiFoundation\AiFoundationConfig;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ChatHistory\DbChatHistory;
@@ -24,6 +26,8 @@ class DbChatHistoryResolver implements ChatHistoryResolverInterface
         protected AiFoundationRepositoryInterface $repository,
         protected NeuronAiMessageMapperInterface $messageMapper,
         protected AiFoundationConfig $config,
+        protected HistoryTrimmerInterface $historyTrimmer,
+        protected MessageDeserializer $messageDeserializer,
         protected ?ChatHistoryReasoningFilterInterface $chatHistoryReasoningFilter = null,
     ) {
     }
@@ -60,6 +64,8 @@ class DbChatHistoryResolver implements ChatHistoryResolverInterface
             repository: $this->repository,
             messageMapper: $this->messageMapper,
             conversationReference: $conversationReference,
+            historyTrimmer: $this->historyTrimmer,
+            messageDeserializer: $this->messageDeserializer,
             contextWindow: $contextWindow,
             chatHistoryReasoningFilter: $this->chatHistoryReasoningFilter,
             providerName: $providerName,

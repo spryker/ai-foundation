@@ -14,7 +14,7 @@ use Aws\CommandInterface;
 use Aws\Middleware;
 use Aws\Token\BedrockTokenProvider;
 use Aws\Token\TokenSource;
-use NeuronAI\HttpClient\GuzzleHttpClient;
+use NeuronAI\HttpClient\Guzzle\GuzzleHttpClient;
 use NeuronAI\HttpClient\HttpClientInterface;
 use NeuronAI\Providers\AIProviderInterface;
 use NeuronAI\Providers\Anthropic\Anthropic;
@@ -22,6 +22,7 @@ use NeuronAI\Providers\AWS\BedrockRuntime;
 use NeuronAI\Providers\Deepseek\Deepseek;
 use NeuronAI\Providers\Gemini\Gemini;
 use NeuronAI\Providers\HuggingFace\HuggingFace;
+use NeuronAI\Providers\HuggingFace\InferenceProvider;
 use NeuronAI\Providers\Mistral\Mistral;
 use NeuronAI\Providers\Ollama\Ollama;
 use NeuronAI\Providers\OpenAI\AzureOpenAI;
@@ -52,6 +53,14 @@ abstract class AbstractProviderResolver
     protected const float DEFAULT_HTTP_CLIENT_TIMEOUT = 60.0;
 
     protected const float DEFAULT_HTTP_CLIENT_CONNECT_TIMEOUT = 10.0;
+
+    protected const string CONFIG_KEY_HTTP_OPTIONS = 'httpOptions';
+
+    protected const string CONFIG_KEY_HTTP_CLIENT = 'httpClient';
+
+    protected const string CONFIG_KEY_VERSION = 'version';
+
+    protected const string CONFIG_KEY_INFERENCE_PROVIDER = 'inferenceProvider';
 
     protected const string CONFIG_KEY_ADDITIONAL_MODEL_REQUEST_FIELDS = 'additionalModelRequestFields';
 
@@ -127,6 +136,38 @@ abstract class AbstractProviderResolver
     {
         $config = $this->expandBedrockRuntimeClientConfig($config, $providerName);
         $config = $this->expandHttpClientOptionsConfig($config, $providerName);
+        $config = $this->removeAzureOpenAiVersionConfig($config, $providerName);
+        $config = $this->expandHuggingFaceInferenceProviderConfig($config, $providerName);
+
+        return $config;
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     *
+     * @return array<string, mixed>
+     */
+    protected function removeAzureOpenAiVersionConfig(array $config, string $providerName): array
+    {
+        if ($providerName === AiFoundationConstants::PROVIDER_AZURE_OPEN_AI) {
+            unset($config[static::CONFIG_KEY_VERSION]);
+        }
+
+        return $config;
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     *
+     * @return array<string, mixed>
+     */
+    protected function expandHuggingFaceInferenceProviderConfig(array $config, string $providerName): array
+    {
+        if ($providerName !== AiFoundationConstants::PROVIDER_HUGGINGFACE || array_key_exists(static::CONFIG_KEY_INFERENCE_PROVIDER, $config)) {
+            return $config;
+        }
+
+        $config[static::CONFIG_KEY_INFERENCE_PROVIDER] = InferenceProvider::HF_INFERENCE;
 
         return $config;
     }
@@ -217,18 +258,14 @@ abstract class AbstractProviderResolver
             return $config;
         }
 
-        $httpClientOptionsConfig = $config['httpOptions'] ?? [];
-        unset($config['httpOptions']);
+        $httpClientOptionsConfig = $config[static::CONFIG_KEY_HTTP_OPTIONS] ?? [];
+        unset($config[static::CONFIG_KEY_HTTP_OPTIONS]);
 
-        if (count($httpClientOptionsConfig) === 0) {
+        if (isset($config[static::CONFIG_KEY_HTTP_CLIENT]) && !$this->shouldCreateHttpClient($httpClientOptionsConfig)) {
             return $config;
         }
 
-        if (!$this->shouldCreateHttpClient($httpClientOptionsConfig)) {
-            return $config;
-        }
-
-        $config['httpClient'] = $this->createHttpClient($httpClientOptionsConfig);
+        $config[static::CONFIG_KEY_HTTP_CLIENT] = $this->createHttpClient($httpClientOptionsConfig);
 
         return $config;
     }

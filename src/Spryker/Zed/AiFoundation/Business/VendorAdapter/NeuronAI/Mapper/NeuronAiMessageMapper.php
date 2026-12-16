@@ -187,13 +187,13 @@ class NeuronAiMessageMapper implements NeuronAiMessageMapperInterface
         ToolCallMessage|ToolResultMessage $message,
         PromptMessageTransfer $promptMessageTransfer,
     ): void {
-        foreach ($message->getTools() as $tool) {
+        foreach ($message->getToolCalls() as $toolCall) {
             $toolInvocationTransfer = (new ToolInvocationTransfer())
-                ->setName($tool->getName())
-                ->setArguments($tool->getInputs());
+                ->setName($toolCall->getName())
+                ->setArguments($toolCall->getInputs());
 
             if ($message instanceof ToolResultMessage) {
-                $toolInvocationTransfer->setResult($tool->getResult());
+                $toolInvocationTransfer->setResult((string)$toolCall->getResult());
             }
 
             $promptMessageTransfer->addToolInvocation($toolInvocationTransfer);

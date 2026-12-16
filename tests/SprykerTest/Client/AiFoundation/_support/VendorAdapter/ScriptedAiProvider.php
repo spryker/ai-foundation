@@ -13,10 +13,11 @@ use Generator;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\Message;
 use NeuronAI\Chat\Messages\Stream\Chunks\TextChunk;
+use NeuronAI\Chat\Messages\Stream\Chunks\ToolArgumentChunk;
+use NeuronAI\Chat\Messages\SystemMessage;
 use NeuronAI\HttpClient\HttpClientInterface;
 use NeuronAI\Providers\AIProviderInterface;
-use NeuronAI\Providers\MessageMapperInterface;
-use NeuronAI\Providers\ToolMapperInterface;
+use NeuronAI\Providers\ProviderResponse;
 use RuntimeException;
 
 /**
@@ -27,6 +28,10 @@ use RuntimeException;
 class ScriptedAiProvider implements AIProviderInterface
 {
     protected const string MESSAGE_ID = 'scripted-message';
+
+    protected const string TOOL_NAME = 'scripted_tool';
+
+    protected const string MODEL_NAME = 'scripted-model';
 
     protected const string ERROR_MESSAGE_NOT_SUPPORTED = 'The scripted provider only supports streaming.';
 
@@ -44,14 +49,15 @@ class ScriptedAiProvider implements AIProviderInterface
 
     /**
      * @param array<int, string> $tokens
+     * @param array<int, string> $toolArgumentDeltas
      */
-    public function __construct(protected array $tokens = [])
+    public function __construct(protected array $tokens = [], protected array $toolArgumentDeltas = [])
     {
     }
 
-    public function systemPrompt(?string $prompt): AIProviderInterface
+    public function systemPrompt(SystemMessage|string|null $prompt): AIProviderInterface
     {
-        $this->systemPrompt = $prompt;
+        $this->systemPrompt = $prompt instanceof SystemMessage ? $prompt->getContent() : $prompt;
 
         return $this;
     }
@@ -70,14 +76,18 @@ class ScriptedAiProvider implements AIProviderInterface
     {
         $this->receivedMessages = array_values($messages);
 
+        foreach ($this->toolArgumentDeltas as $toolArgumentDelta) {
+            yield new ToolArgumentChunk(static::MESSAGE_ID, static::TOOL_NAME, $toolArgumentDelta);
+        }
+
         foreach ($this->tokens as $token) {
             yield new TextChunk(static::MESSAGE_ID, $token);
         }
 
-        return new AssistantMessage(implode('', $this->tokens));
+        return new ProviderResponse(new AssistantMessage(implode('', $this->tokens)));
     }
 
-    public function chat(Message ...$messages): Message
+    public function chat(Message ...$messages): ProviderResponse
     {
         throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
     }
@@ -88,19 +98,14 @@ class ScriptedAiProvider implements AIProviderInterface
      *
      * @throws \RuntimeException
      */
-    public function structured(array|Message $messages, string $class, array $response_schema): Message
+    public function structured(array|Message $messages, string $class, array $response_schema): ProviderResponse
     {
         throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
     }
 
-    public function messageMapper(): MessageMapperInterface
+    public function getModel(): string
     {
-        throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
-    }
-
-    public function toolPayloadMapper(): ToolMapperInterface
-    {
-        throw new RuntimeException(static::ERROR_MESSAGE_NOT_SUPPORTED);
+        return static::MODEL_NAME;
     }
 
     public function setHttpClient(HttpClientInterface $client): AIProviderInterface

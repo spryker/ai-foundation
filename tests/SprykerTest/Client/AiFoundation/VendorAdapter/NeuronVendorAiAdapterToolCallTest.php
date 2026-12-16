@@ -17,20 +17,24 @@ use Generated\Shared\Transfer\ConversationHistoryCollectionRequestTransfer;
 use Generated\Shared\Transfer\ConversationHistoryCollectionResponseTransfer;
 use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptRequestTransfer;
+use NeuronAI\Chat\History\HistoryTrimmer;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use NeuronAI\Chat\Messages\Usage;
-use NeuronAI\Tools\Tool;
+use NeuronAI\Tools\ToolCall;
 use RuntimeException;
 use Spryker\Client\AiFoundation\Dependency\Plugin\PostToolCallPluginInterface;
 use Spryker\Client\AiFoundation\Dependency\Plugin\PreToolCallPluginInterface;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\GatewayChatHistoryFactory;
-use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\Mapper\ClientNeuronAiToolMapperInterface;
+use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\Mapper\ClientNeuronAiToolMapper;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\Mapper\NeuronAiMessageMapper;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\Mapper\StreamChunkMapper;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\NeuronVendorAiAdapter;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ProviderResolver\ClientProviderResolverInterface;
 use Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface;
+use Spryker\Client\AiFoundationExtension\Dependency\Tools\ToolParameterInterface;
 use Spryker\Client\AiFoundationExtension\Dependency\Tools\ToolPluginInterface;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryReasoningFilter;
+use Spryker\Shared\AiFoundationExtension\Tools\ToolParameterType;
 use SprykerTest\Client\AiFoundation\AiFoundationClientTester;
 
 /**
@@ -57,6 +61,8 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
 
     protected const string MESSAGE_METADATA_KEY_MODEL_NAME = 'ai_model_name';
 
+    protected const string MESSAGE_KEY_METADATA = '__meta';
+
     protected const string MESSAGE_KEY_TYPE = 'type';
 
     protected const string MESSAGE_KEY_ROLE = 'role';
@@ -70,6 +76,8 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     protected const string USER_MESSAGE = 'Add two numbers';
 
     protected const string TOOL_NAME = 'test_calculator';
+
+    protected const string TOOL_PARAMETER_NAME = 'number';
 
     protected const string PROVIDER_TOOL_CALL_ID = 'call_provider_generated_1';
 
@@ -102,15 +110,15 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     public function testGivenToolCallWhenStreamingPromptThenToolIsExecutedAndTurnAnswers(): void
     {
         // Arrange
-        $tool = $this->createTool();
+        $toolCall = $this->createToolCall();
 
         // Act
-        $promptResponseTransfer = $this->createAdapter([[$tool]])
+        $promptResponseTransfer = $this->createAdapter([[$toolCall]])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
         $this->assertTrue($promptResponseTransfer->getIsSuccessful());
-        $this->assertSame(static::TOOL_RESULT, $tool->getResult());
+        $this->assertSame(static::TOOL_RESULT, $toolCall->getResult());
     }
 
     public function testGivenToolCallWhenStreamingPromptThenPreToolCallPluginReceivesToolNameAndPromptRequest(): void
@@ -129,7 +137,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
             });
 
         // Act
-        $this->createAdapter([[$this->createTool()]], [$preToolCallPlugin])
+        $this->createAdapter([[$this->createToolCall()]], [$preToolCallPlugin])
             ->streamPrompt($promptRequestTransfer);
 
         // Assert
@@ -142,14 +150,14 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     public function testGivenDenyingPreToolCallPluginWhenStreamingPromptThenToolIsNotExecuted(): void
     {
         // Arrange
-        $tool = $this->createTool();
+        $toolCall = $this->createToolCall();
 
         // Act
-        $this->createAdapter([[$tool]], [$this->createDenyingPreToolCallPlugin()])
+        $this->createAdapter([[$toolCall]], [$this->createDenyingPreToolCallPlugin()])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
-        $this->assertSame(static::TOOL_SKIPPED_RESULT, $tool->getResult());
+        $this->assertSame(static::TOOL_SKIPPED_RESULT, $toolCall->getResult());
     }
 
     public function testGivenToolCallWhenStreamingPromptThenPostToolCallPluginReceivesToolResult(): void
@@ -159,7 +167,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
         $postToolCallPlugin = $this->createRecordingPostToolCallPlugin($capturedToolCallTransfer);
 
         // Act
-        $this->createAdapter([[$this->createTool()]], [], [$postToolCallPlugin])
+        $this->createAdapter([[$this->createToolCall()]], [], [$postToolCallPlugin])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
@@ -176,7 +184,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
 
         // Act
         $this->createAdapter(
-            [[$this->createTool()]],
+            [[$this->createToolCall()]],
             [$this->createDenyingPreToolCallPlugin()],
             [$postToolCallPlugin],
         )->streamPrompt($this->createPromptRequestTransfer());
@@ -190,25 +198,26 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     public function testGivenFailingToolWhenStreamingPromptThenTurnSucceedsWithFailureResult(): void
     {
         // Arrange
-        $tool = $this->createFailingTool();
+        $toolCall = $this->createToolCall();
         $capturedToolCallTransfer = null;
         $postToolCallPlugin = $this->createRecordingPostToolCallPlugin($capturedToolCallTransfer);
 
         // Act
-        $promptResponseTransfer = $this->createAdapter([[$tool]], [], [$postToolCallPlugin])
+        $promptResponseTransfer = $this->createAdapter([[$toolCall]], [], [$postToolCallPlugin], [$this->createFailingToolPlugin()])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
         $this->assertTrue($promptResponseTransfer->getIsSuccessful());
         $this->assertNotNull($capturedToolCallTransfer);
         $this->assertSame(static::TOOL_FAILURE_RESULT, $capturedToolCallTransfer->getToolResult());
+        $this->assertSame(static::TOOL_FAILURE_RESULT, $toolCall->getResult());
     }
 
     public function testGivenSeveralToolCallsInOneRoundWhenStreamingPromptThenEveryToolIsExecuted(): void
     {
         // Arrange
-        $firstTool = $this->createTool();
-        $secondTool = $this->createTool();
+        $firstToolCall = $this->createToolCall();
+        $secondToolCall = $this->createToolCall();
         $capturedToolNames = [];
 
         $postToolCallPlugin = $this->createMock(PostToolCallPluginInterface::class);
@@ -218,18 +227,18 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
             });
 
         // Act
-        $this->createAdapter([[$firstTool, $secondTool]], [], [$postToolCallPlugin])
+        $this->createAdapter([[$firstToolCall, $secondToolCall]], [], [$postToolCallPlugin])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
         $this->assertSame([static::TOOL_NAME, static::TOOL_NAME], $capturedToolNames);
-        $this->assertSame(static::TOOL_RESULT, $secondTool->getResult());
+        $this->assertSame(static::TOOL_RESULT, $secondToolCall->getResult());
     }
 
     public function testGivenEndlessToolCallsWhenStreamingPromptThenLoopIsCappedAndExhaustionIsReported(): void
     {
         // Arrange
-        $toolCallRounds = array_fill(0, static::MAX_TOOL_LOOP_ITERATIONS + 1, [$this->createTool()]);
+        $toolCallRounds = array_fill(0, static::MAX_TOOL_LOOP_ITERATIONS + 1, [$this->createToolCall()]);
 
         // Act
         $promptResponseTransfer = $this->createAdapter($toolCallRounds)
@@ -255,7 +264,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
 
         // Act
         $this->createAdapter(
-            [[$this->createTool()]],
+            [[$this->createToolCall()]],
             [$allowingPreToolCallPlugin, $this->createDenyingPreToolCallPlugin()],
             [$postToolCallPlugin],
         )->streamPrompt($this->createPromptRequestTransfer());
@@ -289,10 +298,10 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
         // Arrange
         $capturedToolCallTransfer = null;
         $postToolCallPlugin = $this->createRecordingPostToolCallPlugin($capturedToolCallTransfer);
-        $tool = $this->createTool()->setCallId(static::PROVIDER_TOOL_CALL_ID);
+        $toolCall = $this->createToolCall(static::PROVIDER_TOOL_CALL_ID);
 
         // Act
-        $this->createAdapter([[$tool]], [], [$postToolCallPlugin])
+        $this->createAdapter([[$toolCall]], [], [$postToolCallPlugin])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
@@ -307,7 +316,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
         $postToolCallPlugin = $this->createRecordingPostToolCallPlugin($capturedToolCallTransfer);
 
         // Act
-        $this->createAdapter([[$this->createTool()]], [], [$postToolCallPlugin])
+        $this->createAdapter([[$this->createToolCall()]], [], [$postToolCallPlugin])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
@@ -318,8 +327,8 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     public function testGivenParallelCallsToSameToolWhenStreamingPromptThenEachKeepsItsOwnToolCallId(): void
     {
         // Arrange
-        $firstTool = $this->createTool()->setCallId(static::PROVIDER_TOOL_CALL_ID);
-        $secondTool = $this->createTool()->setCallId(static::PROVIDER_TOOL_CALL_ID_SECOND);
+        $firstToolCall = $this->createToolCall(static::PROVIDER_TOOL_CALL_ID);
+        $secondToolCall = $this->createToolCall(static::PROVIDER_TOOL_CALL_ID_SECOND);
         $capturedToolCallIds = [];
 
         $postToolCallPlugin = $this->createMock(PostToolCallPluginInterface::class);
@@ -329,7 +338,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
             });
 
         // Act
-        $this->createAdapter([[$firstTool, $secondTool]], [], [$postToolCallPlugin])
+        $this->createAdapter([[$firstToolCall, $secondToolCall]], [], [$postToolCallPlugin])
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
@@ -339,15 +348,52 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
         );
     }
 
+    public function testGivenParallelCallsToSameToolWhenStreamingPromptThenEachCallIsExecutedWithItsOwnArguments(): void
+    {
+        // Arrange
+        $firstToolCall = new ToolCall(static::TOOL_NAME, static::PROVIDER_TOOL_CALL_ID, [static::TOOL_PARAMETER_NAME => '1']);
+        $secondToolCall = new ToolCall(static::TOOL_NAME, static::PROVIDER_TOOL_CALL_ID_SECOND, []);
+        $toolPluginMock = $this->createMock(ToolPluginInterface::class);
+        $toolPluginMock->method('getName')->willReturn(static::TOOL_NAME);
+        $toolPluginMock->method('getParameters')->willReturn([$this->createOptionalToolParameter()]);
+        $toolPluginMock->method('execute')->willReturnCallback(static fn (mixed ...$arguments): string => (string)json_encode($arguments));
+
+        // Act
+        $this->createAdapter([[$firstToolCall, $secondToolCall]], aiToolPlugins: [$toolPluginMock])
+            ->streamPrompt($this->createPromptRequestTransfer());
+
+        // Assert
+        $this->assertSame(json_encode([static::TOOL_PARAMETER_NAME => '1']), $firstToolCall->getResult());
+        $this->assertSame(json_encode([static::TOOL_PARAMETER_NAME => null]), $secondToolCall->getResult());
+    }
+
+    public function testGivenCallOfToolThatIsNotRegisteredWhenStreamingPromptThenTurnFailsNamingTheTool(): void
+    {
+        // Arrange
+        $toolCall = new ToolCall(static::UNREGISTERED_TOOL_NAME);
+
+        // Act
+        $promptResponseTransfer = $this->createAdapter([[$toolCall]])
+            ->streamPrompt($this->createPromptRequestTransfer());
+
+        // Assert
+        $this->assertFalse($promptResponseTransfer->getIsSuccessful());
+        $this->assertFalse($toolCall->hasResult());
+        $this->assertCount(1, $promptResponseTransfer->getErrors());
+        $this->assertStringContainsString(
+            static::UNREGISTERED_TOOL_NAME,
+            (string)$promptResponseTransfer->getErrors()->offsetGet(0)->getMessage(),
+        );
+    }
+
     public function testGivenUnregisteredToolNameWhenStreamingPromptThenTurnFailsNamingTheTool(): void
     {
         // Arrange
         $promptRequestTransfer = $this->createPromptRequestTransfer()
-            ->addToolName(static::TOOL_NAME)
             ->addToolName(static::UNREGISTERED_TOOL_NAME);
 
         // Act
-        $promptResponseTransfer = $this->createAdapter([[$this->createTool()]], [], [], [$this->createToolPlugin(static::TOOL_NAME)])
+        $promptResponseTransfer = $this->createAdapter([[$this->createToolCall()]], [], [], [$this->createToolPlugin(static::TOOL_NAME)])
             ->streamPrompt($promptRequestTransfer);
 
         // Assert
@@ -366,10 +412,10 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     public function testGivenRegisteredToolNamesWhenStreamingPromptThenTurnSucceeds(): void
     {
         // Arrange
-        $promptRequestTransfer = $this->createPromptRequestTransfer()->addToolName(static::TOOL_NAME);
+        $promptRequestTransfer = $this->createPromptRequestTransfer();
 
         // Act
-        $promptResponseTransfer = $this->createAdapter([[$this->createTool()]], [], [], [$this->createToolPlugin(static::TOOL_NAME)])
+        $promptResponseTransfer = $this->createAdapter([[$this->createToolCall()]], [], [], [$this->createToolPlugin(static::TOOL_NAME)])
             ->streamPrompt($promptRequestTransfer);
 
         // Assert
@@ -379,7 +425,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     public function testGivenToolCallWithUsageWhenStreamingPromptThenResponseUsageIsSumOfAllRoundTrips(): void
     {
         // Arrange
-        $adapter = $this->createAdapterWithUsage([[$this->createTool()]]);
+        $adapter = $this->createAdapterWithUsage([[$this->createToolCall()]]);
 
         // Act
         $promptResponseTransfer = $adapter->streamPrompt($this->createPromptRequestTransfer());
@@ -394,7 +440,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     {
         // Arrange
         $roundTripCount = static::MAX_TOOL_LOOP_ITERATIONS + 1;
-        $adapter = $this->createAdapterWithUsage(array_fill(0, $roundTripCount, [$this->createTool()]));
+        $adapter = $this->createAdapterWithUsage(array_fill(0, $roundTripCount, [$this->createToolCall()]));
 
         // Act
         $promptResponseTransfer = $adapter->streamPrompt($this->createPromptRequestTransfer());
@@ -408,7 +454,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     public function testGivenStreamFailureAfterToolCallWithUsageWhenStreamingPromptThenResponseUsageIsSumOfCompletedRoundTrips(): void
     {
         // Arrange
-        $adapter = $this->createAdapterWithUsage([[$this->createTool()]], true);
+        $adapter = $this->createAdapterWithUsage([[$this->createToolCall()]], true);
 
         // Act
         $promptResponseTransfer = $adapter->streamPrompt($this->createPromptRequestTransfer());
@@ -434,7 +480,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
 
         // Act
         $this->createAdapterForProvider(
-            new ScriptedToolCallAiProvider([[$this->createTool()]], static::FINAL_ANSWER),
+            new ScriptedToolCallAiProvider([[$this->createToolCall()]], static::FINAL_ANSWER),
             aiFoundationStubMock: $aiFoundationStubMock,
         )->streamPrompt($this->createPromptRequestTransfer());
 
@@ -453,8 +499,8 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
         $this->assertSame(static::MESSAGE_TYPE_TOOL_CALL, $assistantMessages[0][static::MESSAGE_KEY_TYPE] ?? null);
 
         foreach ($assistantMessages as $assistantMessage) {
-            $this->assertSame(static::PROVIDER_NAME, $assistantMessage[static::MESSAGE_METADATA_KEY_PROVIDER_NAME] ?? null);
-            $this->assertSame(static::MODEL_NAME, $assistantMessage[static::MESSAGE_METADATA_KEY_MODEL_NAME] ?? null);
+            $this->assertSame(static::PROVIDER_NAME, $assistantMessage[static::MESSAGE_KEY_METADATA][static::MESSAGE_METADATA_KEY_PROVIDER_NAME] ?? null);
+            $this->assertSame(static::MODEL_NAME, $assistantMessage[static::MESSAGE_KEY_METADATA][static::MESSAGE_METADATA_KEY_MODEL_NAME] ?? null);
         }
     }
 
@@ -462,8 +508,19 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     {
         $toolPluginMock = $this->createMock(ToolPluginInterface::class);
         $toolPluginMock->method('getName')->willReturn($toolName);
+        $toolPluginMock->method('execute')->willReturn(static::TOOL_RESULT);
 
         return $toolPluginMock;
+    }
+
+    protected function createOptionalToolParameter(): ToolParameterInterface
+    {
+        $toolParameterMock = $this->createMock(ToolParameterInterface::class);
+        $toolParameterMock->method('getName')->willReturn(static::TOOL_PARAMETER_NAME);
+        $toolParameterMock->method('getType')->willReturn(ToolParameterType::Integer);
+        $toolParameterMock->method('isRequired')->willReturn(false);
+
+        return $toolParameterMock;
     }
 
     protected function createDenyingPreToolCallPlugin(): PreToolCallPluginInterface
@@ -486,22 +543,18 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
         return $postToolCallPlugin;
     }
 
-    protected function createTool(): Tool
+    protected function createToolCall(?string $toolCallId = null): ToolCall
     {
-        $tool = new Tool(static::TOOL_NAME, 'A test calculator tool.');
-        $tool->setCallable(static fn (): string => static::TOOL_RESULT);
-
-        return $tool;
+        return new ToolCall(static::TOOL_NAME, $toolCallId);
     }
 
-    protected function createFailingTool(): Tool
+    protected function createFailingToolPlugin(): ToolPluginInterface
     {
-        $tool = new Tool(static::TOOL_NAME, 'A tool that always fails.');
-        $tool->setCallable(static function (): string {
-            throw new RuntimeException(static::ERROR_MESSAGE_TOOL_BROKEN);
-        });
+        $toolPluginMock = $this->createMock(ToolPluginInterface::class);
+        $toolPluginMock->method('getName')->willReturn(static::TOOL_NAME);
+        $toolPluginMock->method('execute')->willThrowException(new RuntimeException(static::ERROR_MESSAGE_TOOL_BROKEN));
 
-        return $tool;
+        return $toolPluginMock;
     }
 
     protected function createPromptRequestTransfer(): PromptRequestTransfer
@@ -509,11 +562,12 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
         return (new PromptRequestTransfer())
             ->setAiConfigurationName(static::AI_CONFIGURATION_NAME)
             ->setConversationReference(static::CONVERSATION_REFERENCE)
-            ->setPromptMessage((new PromptMessageTransfer())->setContent(static::USER_MESSAGE));
+            ->setPromptMessage((new PromptMessageTransfer())->setContent(static::USER_MESSAGE))
+            ->addToolName(static::TOOL_NAME);
     }
 
     /**
-     * @param array<int, array<int, \NeuronAI\Tools\ToolInterface>> $toolCallRounds
+     * @param array<int, array<int, \NeuronAI\Tools\ToolCall>> $toolCallRounds
      * @param array<\Spryker\Client\AiFoundation\Dependency\Plugin\PreToolCallPluginInterface> $preToolCallPlugins
      * @param array<\Spryker\Client\AiFoundation\Dependency\Plugin\PostToolCallPluginInterface> $postToolCallPlugins
      * @param array<\Spryker\Client\AiFoundationExtension\Dependency\Tools\ToolPluginInterface> $aiToolPlugins
@@ -533,7 +587,7 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
     }
 
     /**
-     * @param array<int, array<int, \NeuronAI\Tools\ToolInterface>> $toolCallRounds
+     * @param array<int, array<int, \NeuronAI\Tools\ToolCall>> $toolCallRounds
      */
     protected function createAdapterWithUsage(array $toolCallRounds, bool $isFinalRoundFailing = false): NeuronVendorAiAdapter
     {
@@ -565,12 +619,12 @@ class NeuronVendorAiAdapterToolCallTest extends Unit
 
         return new NeuronVendorAiAdapter(
             $aiFoundationStubMock,
-            new GatewayChatHistoryFactory($aiFoundationStubMock, new ChatHistoryReasoningFilter()),
+            new GatewayChatHistoryFactory($aiFoundationStubMock, new HistoryTrimmer(), new MessageDeserializer(), new ChatHistoryReasoningFilter()),
             $clientProviderResolverMock,
             new NeuronAiMessageMapper(),
-            $this->createMock(ClientNeuronAiToolMapperInterface::class),
+            new ClientNeuronAiToolMapper(),
             new StreamChunkMapper(),
-            $aiToolPlugins,
+            $aiToolPlugins === [] ? [$this->createToolPlugin(static::TOOL_NAME)] : $aiToolPlugins,
             [],
             $preToolCallPlugins,
             $postToolCallPlugins,

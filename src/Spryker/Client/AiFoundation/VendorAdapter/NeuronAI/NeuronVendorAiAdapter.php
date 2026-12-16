@@ -19,13 +19,12 @@ use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptRequestTransfer;
 use Generated\Shared\Transfer\PromptResponseTransfer;
 use Generated\Shared\Transfer\PromptStreamChunkTransfer;
-use NeuronAI\Chat\History\ChatHistoryInterface;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\Message;
 use NeuronAI\Chat\Messages\ToolCallMessage;
 use NeuronAI\Chat\Messages\ToolResultMessage;
 use NeuronAI\Providers\AIProviderInterface;
-use NeuronAI\Tools\Tool;
+use NeuronAI\Tools\ToolCall;
 use NeuronAI\Tools\ToolInterface;
 use Spryker\Client\AiFoundation\Exception\ToolNotRegisteredException;
 use Spryker\Client\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\GatewayChatHistory;
@@ -38,6 +37,7 @@ use Spryker\Client\AiFoundation\VendorAdapter\VendorAdapterInterface;
 use Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface;
 use Spryker\Client\AiFoundationExtension\Dependency\Tools\ToolPluginInterface;
 use Spryker\Shared\AiFoundation\Stream\PromptStreamChunkType;
+use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryInterface;
 use Spryker\Shared\Log\LoggerTrait;
 use Throwable;
 
@@ -64,8 +64,6 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
     protected const string LOG_MESSAGE_TOOL_FAILED = 'Tool "%s" failed: %s';
 
     protected const string LOG_MESSAGE_CHAT_HISTORY_NOT_PERSISTED = 'Chat history of conversation "%s" could not be persisted: %s';
-
-    protected const string LOG_MESSAGE_TOOL_RESULT_NOT_APPLIED = 'The result of tool "%s" could not be applied because %s does not expose a result setter: the model may receive a stale result.';
 
     protected const string MESSAGE_METADATA_KEY_TRUNCATED = 'is_truncated';
 
@@ -191,19 +189,25 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
             $provider->systemPrompt($systemPrompt);
         }
 
-        $this->setToolsToProvider($provider, $promptRequestTransfer);
+        $neuronTools = $this->getNeuronTools($promptRequestTransfer);
 
-        return $this->runToolLoop($provider, $chatHistory, $promptRequestTransfer, $usages);
+        if ($neuronTools !== []) {
+            $provider->setTools($neuronTools);
+        }
+
+        return $this->runToolLoop($provider, $chatHistory, $promptRequestTransfer, $usages, $neuronTools);
     }
 
     /**
      * @param \ArrayObject<int, \NeuronAI\Chat\Messages\Usage|null> $usages
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
      */
     protected function runToolLoop(
         AIProviderInterface $provider,
         ChatHistoryInterface $chatHistory,
         PromptRequestTransfer $promptRequestTransfer,
-        ArrayObject $usages
+        ArrayObject $usages,
+        array $neuronTools
     ): Message {
         $message = $this->consumeStream($provider, $chatHistory, $promptRequestTransfer);
         $usages->append($message->getUsage());
@@ -213,10 +217,10 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
         while ($message instanceof ToolCallMessage && $iteration < static::MAX_TOOL_LOOP_ITERATIONS) {
             $iteration++;
 
-            $executedTools = $this->executeToolCalls($message, $promptRequestTransfer);
+            $executedToolCalls = $this->executeToolCalls($message, $promptRequestTransfer, $neuronTools);
 
             $chatHistory->addMessage($message);
-            $chatHistory->addMessage(new ToolResultMessage($executedTools));
+            $chatHistory->addMessage(new ToolResultMessage($executedToolCalls));
 
             $message = $this->consumeStream($provider, $chatHistory, $promptRequestTransfer);
             $usages->append($message->getUsage());
@@ -240,7 +244,7 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
             }
         }
 
-        return $generator->getReturn();
+        return $generator->getReturn()->message();
     }
 
     protected function executeStreamEventPlugins(
@@ -264,49 +268,56 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
     }
 
     /**
-     * @return array<\NeuronAI\Tools\ToolInterface>
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     *
+     * @return array<\NeuronAI\Tools\ToolCall>
      */
     protected function executeToolCalls(
         ToolCallMessage $toolCallMessage,
-        PromptRequestTransfer $promptRequestTransfer
+        PromptRequestTransfer $promptRequestTransfer,
+        array $neuronTools
     ): array {
-        $tools = $toolCallMessage->getTools();
+        $toolCalls = $toolCallMessage->getToolCalls();
 
-        foreach ($tools as $tool) {
-            $this->executeToolCall($tool, $promptRequestTransfer);
+        foreach ($toolCalls as $toolCall) {
+            $this->executeToolCall($toolCall, $promptRequestTransfer, $neuronTools);
         }
 
-        return $tools;
+        return $toolCalls;
     }
 
+    /**
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     */
     protected function executeToolCall(
-        ToolInterface $tool,
-        PromptRequestTransfer $promptRequestTransfer
+        ToolCall $toolCall,
+        PromptRequestTransfer $promptRequestTransfer,
+        array $neuronTools
     ): void {
         $aiToolCallTransfer = $this->executePreToolCallPlugins(
-            $this->createAiToolCallTransfer($tool, $promptRequestTransfer),
+            $this->createAiToolCallTransfer($toolCall, $promptRequestTransfer),
         );
 
         if ($aiToolCallTransfer->getIsExecutionAllowed() === false) {
-            $this->setToolResult($tool, static::TOOL_SKIPPED_RESULT);
-            $this->executePostToolCallPlugins($aiToolCallTransfer->setToolResult($tool->getResult()));
+            $toolCall->setResult(static::TOOL_SKIPPED_RESULT);
+            $this->executePostToolCallPlugins($aiToolCallTransfer->setToolResult((string)$toolCall->getResult()));
 
             return;
         }
 
-        $this->executeTool($tool);
+        $this->executeTool($toolCall, $neuronTools);
 
-        $this->executePostToolCallPlugins($aiToolCallTransfer->setToolResult($tool->getResult()));
+        $this->executePostToolCallPlugins($aiToolCallTransfer->setToolResult((string)$toolCall->getResult()));
     }
 
     protected function createAiToolCallTransfer(
-        ToolInterface $tool,
+        ToolCall $toolCall,
         PromptRequestTransfer $promptRequestTransfer
     ): AiToolCallTransfer {
         return (new AiToolCallTransfer())
-            ->setToolCallId($tool->getCallId())
-            ->setToolName($tool->getName())
-            ->setToolArguments($tool->getInputs())
+            ->setToolCallId($toolCall->getCallId())
+            ->setToolName($toolCall->getName())
+            ->setToolArguments($toolCall->getInputs())
             ->setPromptRequest($promptRequestTransfer)
             ->setIsExecutionAllowed(true);
     }
@@ -345,48 +356,55 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
         return $promptResponseTransfer;
     }
 
-    protected function executeTool(ToolInterface $tool): bool
+    /**
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     */
+    protected function executeTool(ToolCall $toolCall, array $neuronTools): void
     {
         try {
-            $tool->execute();
+            $neuronTool = clone $this->getNeuronToolByName($toolCall->getName(), $neuronTools);
+            $neuronTool->setInputs($toolCall->getInputs());
+            $neuronTool->setCallId((string)$toolCall->getCallId());
+            $neuronTool->execute();
 
-            return true;
+            $toolCall->setResult((string)$neuronTool->getResult());
         } catch (Throwable $throwable) {
             $this->getLogger()->error(
-                sprintf(static::LOG_MESSAGE_TOOL_FAILED, $tool->getName(), $throwable->getMessage()),
+                sprintf(static::LOG_MESSAGE_TOOL_FAILED, $toolCall->getName(), $throwable->getMessage()),
                 ['exception' => $throwable],
             );
 
-            $this->setToolResult($tool, static::TOOL_FAILURE_RESULT);
-
-            return false;
+            $toolCall->setResult(static::TOOL_FAILURE_RESULT);
         }
     }
 
-    protected function setToolResult(ToolInterface $tool, string $result): bool
+    /**
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     *
+     * @throws \Spryker\Client\AiFoundation\Exception\ToolNotRegisteredException
+     */
+    protected function getNeuronToolByName(string $toolName, array $neuronTools): ToolInterface
     {
-        if (!$tool instanceof Tool) {
-            $this->getLogger()->warning(
-                sprintf(static::LOG_MESSAGE_TOOL_RESULT_NOT_APPLIED, $tool->getName(), $tool::class),
-            );
-
-            return false;
+        foreach ($neuronTools as $neuronTool) {
+            if ($neuronTool->getName() === $toolName) {
+                return $neuronTool;
+            }
         }
 
-        $tool->setResult($result);
-
-        return true;
+        throw new ToolNotRegisteredException(sprintf(static::ERROR_MESSAGE_TOOL_NOT_REGISTERED, $toolName));
     }
 
     /**
      * @throws \Spryker\Client\AiFoundation\Exception\ToolNotRegisteredException
+     *
+     * @return array<\NeuronAI\Tools\ToolInterface>
      */
-    protected function setToolsToProvider(AIProviderInterface $provider, PromptRequestTransfer $promptRequestTransfer): void
+    protected function getNeuronTools(PromptRequestTransfer $promptRequestTransfer): array
     {
         $toolNames = $promptRequestTransfer->getToolNames();
 
         if ($toolNames === []) {
-            return;
+            return [];
         }
 
         $tools = array_values(array_filter(
@@ -405,7 +423,7 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
             );
         }
 
-        $provider->setTools($this->clientNeuronAiToolMapper->mapToolsToNeuronTools($tools));
+        return $this->clientNeuronAiToolMapper->mapToolsToNeuronTools($tools);
     }
 
     protected function persistTurn(

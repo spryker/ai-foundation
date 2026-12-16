@@ -16,6 +16,8 @@ use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptRequestTransfer;
 use Generated\Shared\Transfer\PromptResponseTransfer;
 use Generated\Shared\Transfer\PromptStreamChunkTransfer;
+use NeuronAI\Chat\History\HistoryTrimmer;
+use NeuronAI\Chat\Messages\MessageDeserializer;
 use RuntimeException;
 use Spryker\Client\AiFoundation\Dependency\Plugin\PostPromptPluginInterface;
 use Spryker\Client\AiFoundation\Dependency\Plugin\StreamEventPluginInterface;
@@ -57,6 +59,11 @@ class NeuronVendorAiAdapterExtensionPointTest extends Unit
      */
     protected const array STREAM_TOKENS = ['Hel', 'lo ', 'world'];
 
+    /**
+     * @var array<int, string>
+     */
+    protected const array STREAM_TOOL_ARGUMENT_DELTAS = ['{"number":', '42}'];
+
     protected AiFoundationClientTester $tester;
 
     public function testGivenStreamedTokensWhenStreamingPromptThenStreamEventPluginReceivesOneChunkPerToken(): void
@@ -70,6 +77,26 @@ class NeuronVendorAiAdapterExtensionPointTest extends Unit
             ->streamPrompt($this->createPromptRequestTransfer());
 
         // Assert
+        $this->assertSame(static::STREAM_TOKENS, array_map(
+            static fn (PromptStreamChunkTransfer $chunkTransfer): string => (string)$chunkTransfer->getContent(),
+            $receivedChunkTransfers,
+        ));
+    }
+
+    public function testGivenStreamedToolArgumentsWhenStreamingPromptThenOnlyTextReachesTheOutput(): void
+    {
+        // Arrange
+        $receivedChunkTransfers = [];
+        $streamEventPlugin = $this->createRecordingStreamEventPlugin($receivedChunkTransfers);
+
+        // Act
+        $promptResponseTransfer = $this->createAdapter(
+            streamEventPlugins: [$streamEventPlugin],
+            toolArgumentDeltas: static::STREAM_TOOL_ARGUMENT_DELTAS,
+        )->streamPrompt($this->createPromptRequestTransfer());
+
+        // Assert
+        $this->assertSame(implode('', static::STREAM_TOKENS), $promptResponseTransfer->getStreamedContent());
         $this->assertSame(static::STREAM_TOKENS, array_map(
             static fn (PromptStreamChunkTransfer $chunkTransfer): string => (string)$chunkTransfer->getContent(),
             $receivedChunkTransfers,
@@ -285,12 +312,14 @@ class NeuronVendorAiAdapterExtensionPointTest extends Unit
      * @param array<\Spryker\Client\AiFoundation\Dependency\Plugin\PostPromptPluginInterface> $postPromptPlugins
      * @param array<\Spryker\Client\AiFoundation\Dependency\Plugin\StreamEventPluginInterface> $streamEventPlugins
      * @param (\Spryker\Client\AiFoundation\Zed\AiFoundationStubInterface&\PHPUnit\Framework\MockObject\MockObject)|null $aiFoundationStubMock
+     * @param array<int, string> $toolArgumentDeltas
      */
     protected function createAdapter(
         ?ChatSessionResponseTransfer $chatSessionResponseTransfer = null,
         array $postPromptPlugins = [],
         array $streamEventPlugins = [],
-        ?AiFoundationStubInterface $aiFoundationStubMock = null
+        ?AiFoundationStubInterface $aiFoundationStubMock = null,
+        array $toolArgumentDeltas = []
     ): NeuronVendorAiAdapter {
         $chatSessionResponseTransfer ??= $this->createSuccessfulChatSessionResponseTransfer();
 
@@ -298,7 +327,7 @@ class NeuronVendorAiAdapterExtensionPointTest extends Unit
         $aiFoundationStubMock->method('initChatSession')->willReturn($chatSessionResponseTransfer);
 
         $clientProviderResolverMock = $this->createMock(ClientProviderResolverInterface::class);
-        $clientProviderResolverMock->method('resolve')->willReturn(new ScriptedAiProvider(static::STREAM_TOKENS));
+        $clientProviderResolverMock->method('resolve')->willReturn(new ScriptedAiProvider(static::STREAM_TOKENS, $toolArgumentDeltas));
 
         return new NeuronVendorAiAdapter(
             $aiFoundationStubMock,
@@ -330,6 +359,6 @@ class NeuronVendorAiAdapterExtensionPointTest extends Unit
     protected function createGatewayChatHistoryFactoryMock(
         AiFoundationStubInterface $aiFoundationStubMock
     ): GatewayChatHistoryFactoryInterface {
-        return new GatewayChatHistoryFactory($aiFoundationStubMock);
+        return new GatewayChatHistoryFactory($aiFoundationStubMock, new HistoryTrimmer(), new MessageDeserializer());
     }
 }
