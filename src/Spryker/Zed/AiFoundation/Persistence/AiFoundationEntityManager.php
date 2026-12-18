@@ -15,9 +15,14 @@ use Generated\Shared\Transfer\AiInteractionLogCollectionTransfer;
 use Generated\Shared\Transfer\AiWorkflowItemTransfer;
 use Generated\Shared\Transfer\ConversationHistoryCriteriaTransfer;
 use Generated\Shared\Transfer\ConversationHistoryTransfer;
+use Orm\Zed\AiFoundation\Persistence\Map\SpyAiInteractionLogTableMap;
 use Orm\Zed\AiFoundation\Persistence\SpyAiConversationHistoryQuery;
 use Orm\Zed\AiFoundation\Persistence\SpyAiInteractionLog;
 use Orm\Zed\AiFoundation\Persistence\SpyAiWorkflowItem;
+use Propel\Runtime\Connection\ConnectionInterface;
+use Propel\Runtime\Connection\ConnectionWrapper;
+use Propel\Runtime\Propel;
+use Spryker\Zed\AiFoundation\Persistence\Propel\Connection\SavepointConnection;
 use Spryker\Zed\Kernel\Persistence\AbstractEntityManager;
 
 /**
@@ -131,7 +136,7 @@ class AiFoundationEntityManager extends AbstractEntityManager implements AiFound
         foreach ($aiInteractionLogCollectionRequestTransfer->getAiInteractionLogCollectionOrFail()->getAiInteractionLogs() as $aiInteractionLogTransfer) {
             $entity = $mapper->mapAiInteractionLogTransferToEntity($aiInteractionLogTransfer, new SpyAiInteractionLog());
 
-            $entity->save();
+            $entity->save($this->getAiInteractionLogConnection());
 
             $aiInteractionLogTransfer->setIdAiInteractionLog($entity->getIdAiInteractionLog());
 
@@ -141,5 +146,18 @@ class AiFoundationEntityManager extends AbstractEntityManager implements AiFound
         return (new AiInteractionLogCollectionResponseTransfer())
             ->setAiInteractionLogCollection($aiInteractionLogCollectionTransfer)
             ->setIsSuccessful(true);
+    }
+
+    protected function getAiInteractionLogConnection(): ConnectionInterface
+    {
+        $connection = Propel::getServiceContainer()->getWriteConnection(SpyAiInteractionLogTableMap::DATABASE_NAME);
+
+        if (!$connection instanceof ConnectionWrapper || !$connection->isInTransaction()) {
+            return $connection;
+        }
+
+        $wrappedConnection = $connection->getWrappedConnection();
+
+        return $wrappedConnection !== null ? new SavepointConnection($wrappedConnection) : $connection;
     }
 }

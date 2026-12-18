@@ -233,6 +233,7 @@ class AiFoundationFacadeConversationHistoryReasoningTest extends Unit
             messageMapper: $this->tester->getFactory()->createNeuronAiMessageMapper(),
             toolMapper: $this->tester->getFactory()->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->tester->getFactory()->createNeuronAiChatHistoryResolver(),
+            structuredResponseNormalizer: $this->tester->getFactory()->createStructuredResponseNormalizer(),
             aiConfigurations: $this->createAiConfigurations(),
             aiToolSetPlugins: [],
             postPromptPlugins: [],

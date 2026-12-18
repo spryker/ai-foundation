@@ -12,6 +12,8 @@ namespace SprykerTest\Zed\AiFoundation\Business\AiInteractionLog;
 use Codeception\Test\Unit;
 use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptRequestTransfer;
+use Generated\Shared\Transfer\PromptResponseTransfer;
+use Monolog\Handler\TestHandler;
 use NeuronAI\Chat\Messages\AssistantMessage;
 use NeuronAI\Chat\Messages\ToolCallMessage;
 use NeuronAI\Chat\Messages\Usage;
@@ -20,9 +22,11 @@ use NeuronAI\Providers\ProviderResponse;
 use NeuronAI\Tools\ToolCall;
 use Orm\Zed\AiFoundation\Persistence\SpyAiInteractionLog;
 use Orm\Zed\AiFoundation\Persistence\SpyAiInteractionLogQuery;
+use Propel\Runtime\Propel;
 use ReflectionClass;
 use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Shared\Log\AuditLoggerFactory;
+use Spryker\Shared\Log\LoggerFactory;
 use Spryker\Zed\AiFoundation\AiFoundationConfig;
 use Spryker\Zed\AiFoundation\AiFoundationDependencyProvider;
 use Spryker\Zed\AiFoundation\Business\AiFoundationFacadeInterface;
@@ -75,6 +79,10 @@ class AiFoundationFacadeAuditLogTest extends Unit
     protected const string TEST_TOOL_SET_NAME = 'test_tool_set';
 
     protected const string TEST_TOOL_RESULT = '42';
+
+    protected const int LARGE_CONTENT_LENGTH = 70000;
+
+    protected const int TOO_LONG_CONFIGURATION_NAME_LENGTH = 300;
 
     protected AiFoundationBusinessTester $tester;
 
@@ -233,6 +241,94 @@ class AiFoundationFacadeAuditLogTest extends Unit
         $this->assertSame(static::TEST_TOOL_RESULT, $metadata['tool_result'] ?? null);
     }
 
+    public function testGivenContentLargerThan64KilobytesWhenAuditLogPipelineIsWiredThenItIsPersistedCompletely(): void
+    {
+        // Arrange
+        $conversationReference = static::TEST_CONVERSATION_REFERENCE_PREFIX . uniqid('large-', true);
+        $largeContent = str_repeat('a', static::LARGE_CONTENT_LENGTH);
+        $largeToolResultTool = $this->createTestTool($largeContent);
+        $this->createFacadeWithFullAuditPipeline(new AssistantMessage($largeContent));
+        $facade = $this->createFacadeWithMockedProviderToolCallPlugins(
+            $this->createMockProviderWithToolCall($largeToolResultTool, $largeContent),
+            [$largeToolResultTool],
+            [new AuditLogPostToolCallPlugin()],
+        );
+        $promptRequestTransfer = $this->createPromptRequestTransfer()
+            ->setConversationReference($conversationReference)
+            ->addToolSetName(static::TEST_TOOL_SET_NAME);
+        $promptRequestTransfer->getPromptMessage()->setContent($largeContent);
+
+        // Act
+        $promptResponseTransfer = $facade->prompt($promptRequestTransfer);
+
+        // Assert
+        $logRows = SpyAiInteractionLogQuery::create()
+            ->filterByConversationReference($conversationReference)
+            ->orderByIdAiInteractionLog()
+            ->select(['Prompt', 'Response', 'Metadata'])
+            ->find()
+            ->getData();
+
+        $this->assertTrue($promptResponseTransfer->getIsSuccessful());
+        $this->assertCount(2, $logRows);
+        $this->assertSame($largeContent, json_decode($logRows[0]['Metadata'], true)['tool_result']);
+        $this->assertSame($largeContent, $logRows[1]['Prompt']);
+        $this->assertSame($largeContent, $logRows[1]['Response']);
+    }
+
+    public function testGivenLogWriteFailsWhenPromptThenAnswerIsReturnedAndErrorLogHasNoContent(): void
+    {
+        // Arrange
+        $testHandler = new TestHandler();
+
+        // Act
+        $promptResponseTransfer = $this->promptWithFailingLogWrite($testHandler);
+
+        // Assert
+        $errorLog = (string)json_encode($testHandler->getRecords());
+        $this->assertTrue($promptResponseTransfer->getIsSuccessful());
+        $this->assertSame(static::TEST_ASSISTANT_RESPONSE, $promptResponseTransfer->getMessage()->getContent());
+        $this->assertTrue($testHandler->hasErrorRecords());
+        $this->assertStringContainsString(static::TEST_OLLAMA_MODEL, $errorLog);
+        $this->assertStringNotContainsString(static::TEST_USER_MESSAGE, $errorLog);
+        $this->assertStringNotContainsString(static::TEST_ASSISTANT_RESPONSE, $errorLog);
+        $this->assertStringNotContainsString('POST_PROMPT', $errorLog);
+    }
+
+    public function testGivenLogWriteFailsInOpenTransactionWhenPromptThenTransactionStaysCommitable(): void
+    {
+        // Arrange
+        $conversationReference = static::TEST_CONVERSATION_REFERENCE_PREFIX . uniqid('transaction-', true);
+        $connection = Propel::getConnection();
+        $connection->beginTransaction();
+        $this->createFacadeWithFullAuditPipeline(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE))
+            ->prompt($this->createPromptRequestTransfer()->setConversationReference($conversationReference));
+
+        // Act
+        $promptResponseTransfer = $this->promptWithFailingLogWrite(new TestHandler());
+
+        // Assert
+        $connection->commit();
+        $this->assertTrue($promptResponseTransfer->getIsSuccessful());
+        $this->assertTrue($connection->isCommitable());
+        $this->assertNotNull($this->findAiInteractionLogByConversationReference($conversationReference)->getIdAiInteractionLog());
+    }
+
+    protected function promptWithFailingLogWrite(TestHandler $errorLogHandler): PromptResponseTransfer
+    {
+        $configurationName = str_repeat('c', static::TOO_LONG_CONFIGURATION_NAME_LENGTH);
+        $facade = $this->createFacadeWithFullAuditPipeline(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE), $configurationName);
+        /** @var \Monolog\Logger $logger */
+        $logger = LoggerFactory::getInstance();
+        $logger->pushHandler($errorLogHandler);
+
+        try {
+            return $facade->prompt($this->createPromptRequestTransfer()->setAiConfigurationName($configurationName));
+        } finally {
+            $logger->popHandler();
+        }
+    }
+
     protected function assertAiInteractionLogEntity(SpyAiInteractionLog $logEntity, string $conversationReference): void
     {
         $this->assertSame(static::TEST_AI_ENGINE, $logEntity->getConfigurationName());
@@ -261,33 +357,37 @@ class AiFoundationFacadeAuditLogTest extends Unit
         return $entity;
     }
 
-    protected function createFacadeWithFullAuditPipeline(AssistantMessage $mockResponse): AiFoundationFacadeInterface
-    {
+    protected function createFacadeWithFullAuditPipeline(
+        AssistantMessage $mockResponse,
+        string $configurationName = self::TEST_AI_ENGINE
+    ): AiFoundationFacadeInterface {
         $this->tester->setDependency(AiFoundationDependencyProvider::PLUGINS_POST_PROMPT, [new AuditLogPostPromptPlugin()]);
         $this->tester->setDependency(AiFoundationDependencyProvider::PLUGINS_AI_INTERACTION_LOG_HANDLER, [new AiInteractionHandlerPlugin()]);
 
-        return $this->createFacadeWithMockedProvider($mockResponse);
+        return $this->createFacadeWithMockedProvider($mockResponse, $configurationName);
     }
 
-    protected function createTestTool(): ToolPluginInterface
+    protected function createTestTool(string $result = self::TEST_TOOL_RESULT): ToolPluginInterface
     {
         $toolPlugin = $this->createMock(ToolPluginInterface::class);
         $toolPlugin->method('getName')->willReturn(static::TEST_TOOL_NAME);
         $toolPlugin->method('getDescription')->willReturn('A test calculator tool that adds two numbers');
         $toolPlugin->method('getParameters')->willReturn([]);
-        $toolPlugin->method('execute')->willReturn(static::TEST_TOOL_RESULT);
+        $toolPlugin->method('execute')->willReturn($result);
 
         return $toolPlugin;
     }
 
-    protected function createMockProviderWithToolCall(ToolPluginInterface $toolPlugin): AIProviderInterface
-    {
+    protected function createMockProviderWithToolCall(
+        ToolPluginInterface $toolPlugin,
+        string $finalAnswer = self::TEST_ASSISTANT_RESPONSE
+    ): AIProviderInterface {
         $mockProvider = $this->createMock(AIProviderInterface::class);
         $mockProvider->method('systemPrompt')->willReturnSelf();
         $mockProvider->method('setTools')->willReturnSelf();
         $mockProvider->method('chat')->willReturnOnConsecutiveCalls(
             new ProviderResponse(new ToolCallMessage('Calling tool', [new ToolCall($toolPlugin->getName())])),
-            new ProviderResponse(new AssistantMessage(static::TEST_ASSISTANT_RESPONSE)),
+            new ProviderResponse(new AssistantMessage($finalAnswer)),
         );
 
         return $mockProvider;
@@ -310,6 +410,7 @@ class AiFoundationFacadeAuditLogTest extends Unit
             messageMapper: $this->tester->getFactory()->createNeuronAiMessageMapper(),
             toolMapper: $this->tester->getFactory()->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->createMockChatHistoryResolver(),
+            structuredResponseNormalizer: $this->tester->getFactory()->createStructuredResponseNormalizer(),
             aiConfigurations: $this->createMockConfig()->getAiConfigurations(),
             aiToolSetPlugins: $this->createToolSets($toolPlugins),
             postPromptPlugins: $this->tester->getFactory()->getPostPromptPlugins(),
@@ -349,8 +450,10 @@ class AiFoundationFacadeAuditLogTest extends Unit
             ->setPromptMessage((new PromptMessageTransfer())->setContent(static::TEST_USER_MESSAGE));
     }
 
-    protected function createFacadeWithMockedProvider(?AssistantMessage $mockResponse = null): AiFoundationFacadeInterface
-    {
+    protected function createFacadeWithMockedProvider(
+        ?AssistantMessage $mockResponse = null,
+        string $configurationName = self::TEST_AI_ENGINE
+    ): AiFoundationFacadeInterface {
         $mockResponse ??= new AssistantMessage(static::TEST_ASSISTANT_RESPONSE);
 
         $mockProvider = $this->createMock(AIProviderInterface::class);
@@ -365,7 +468,8 @@ class AiFoundationFacadeAuditLogTest extends Unit
             messageMapper: $this->tester->getFactory()->createNeuronAiMessageMapper(),
             toolMapper: $this->tester->getFactory()->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->createMockChatHistoryResolver(),
-            aiConfigurations: $this->createMockConfig()->getAiConfigurations(),
+            structuredResponseNormalizer: $this->tester->getFactory()->createStructuredResponseNormalizer(),
+            aiConfigurations: $this->createMockConfig($configurationName)->getAiConfigurations(),
             aiToolSetPlugins: [],
             postPromptPlugins: $this->tester->getFactory()->getPostPromptPlugins(),
         );
@@ -378,11 +482,11 @@ class AiFoundationFacadeAuditLogTest extends Unit
         return $this->tester->getFacade();
     }
 
-    protected function createMockConfig(): AiFoundationConfig
+    protected function createMockConfig(string $configurationName = self::TEST_AI_ENGINE): AiFoundationConfig
     {
         $config = $this->createMock(AiFoundationConfig::class);
         $config->method('getAiConfigurations')->willReturn([
-            static::TEST_AI_ENGINE => [
+            $configurationName => [
                 'provider_name' => AiFoundationConstants::PROVIDER_OLLAMA,
                 'provider_config' => [
                     'url' => static::TEST_OLLAMA_URL,

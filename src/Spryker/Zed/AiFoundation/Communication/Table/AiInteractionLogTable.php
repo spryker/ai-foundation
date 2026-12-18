@@ -30,6 +30,8 @@ class AiInteractionLogTable extends AbstractTable
 
     protected const int PROMPT_TRUNCATE_LENGTH = 100;
 
+    protected const int PROMPT_TITLE_TRUNCATE_LENGTH = 1000;
+
     protected const int DEFAULT_PAGE_LENGTH = 25;
 
     protected const string BADGE_SUCCESS_TEMPLATE = '<span class="label label-success">%s</span>';
@@ -123,6 +125,7 @@ class AiInteractionLogTable extends AbstractTable
     {
         $query = $this->createQuery();
 
+        $this->applyColumnSelection($query);
         $this->applyFilters($query);
 
         $queryResults = $this->runQuery($query, $config);
@@ -178,11 +181,17 @@ class AiInteractionLogTable extends AbstractTable
             return $idMarker;
         }
 
-        $truncated = mb_strlen($prompt) > static::PROMPT_TRUNCATE_LENGTH
-            ? mb_substr($prompt, 0, static::PROMPT_TRUNCATE_LENGTH) . '...'
-            : $prompt;
+        return sprintf(
+            '%s<span title="%s">%s</span>',
+            $idMarker,
+            htmlspecialchars($this->truncatePrompt($prompt, static::PROMPT_TITLE_TRUNCATE_LENGTH)),
+            htmlspecialchars($this->truncatePrompt($prompt, static::PROMPT_TRUNCATE_LENGTH)),
+        );
+    }
 
-        return sprintf('%s<span title="%s">%s</span>', $idMarker, htmlspecialchars($prompt), htmlspecialchars($truncated));
+    protected function truncatePrompt(string $prompt, int $maxLength): string
+    {
+        return mb_strlen($prompt) > $maxLength ? sprintf('%s...', mb_substr($prompt, 0, $maxLength)) : $prompt;
     }
 
     protected function buildStatusBadge(bool $isSuccessful): string
@@ -212,6 +221,30 @@ class AiInteractionLogTable extends AbstractTable
     protected function createQuery(): SpyAiInteractionLogQuery
     {
         return SpyAiInteractionLogQuery::create();
+    }
+
+    protected function applyColumnSelection(SpyAiInteractionLogQuery $query): void
+    {
+        $promptAlias = sprintf('"%s"', SpyAiInteractionLogTableMap::COL_PROMPT);
+
+        $query
+            ->withColumn(
+                sprintf('SUBSTRING(%s, 1, %d)', SpyAiInteractionLogTableMap::COL_PROMPT, static::PROMPT_TITLE_TRUNCATE_LENGTH + 1),
+                $promptAlias,
+            )
+            ->select([
+                $promptAlias,
+                SpyAiInteractionLogTableMap::COL_ID_AI_INTERACTION_LOG,
+                SpyAiInteractionLogTableMap::COL_CONVERSATION_REFERENCE,
+                SpyAiInteractionLogTableMap::COL_PROVIDER,
+                SpyAiInteractionLogTableMap::COL_MODEL,
+                SpyAiInteractionLogTableMap::COL_INPUT_TOKENS,
+                SpyAiInteractionLogTableMap::COL_OUTPUT_TOKENS,
+                SpyAiInteractionLogTableMap::COL_CONFIGURATION_NAME,
+                SpyAiInteractionLogTableMap::COL_IS_SUCCESSFUL,
+                SpyAiInteractionLogTableMap::COL_INFERENCE_TIME_MS,
+                SpyAiInteractionLogTableMap::COL_CREATED_AT,
+            ]);
     }
 
     protected function applyFilters(SpyAiInteractionLogQuery $query): void

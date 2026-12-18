@@ -9,8 +9,6 @@ namespace SprykerTest\Zed\AiFoundation\Business\NeuronAi\Mapper;
 
 use Codeception\Test\Unit;
 use NeuronAI\Chat\Messages\Usage;
-use Spryker\Zed\AiFoundation\Business\Mapper\TransferJsonSchemaMapper;
-use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Extractor\MessageContentExtractor;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiMessageMapper;
 use SprykerTest\Zed\AiFoundation\AiFoundationBusinessTester;
 
@@ -96,6 +94,6 @@ class NeuronAiMessageMapperTest extends Unit
 
     protected function createNeuronAiMessageMapper(): NeuronAiMessageMapper
     {
-        return new NeuronAiMessageMapper(new TransferJsonSchemaMapper(), new MessageContentExtractor());
+        return $this->tester->getFactory()->createNeuronAiMessageMapper();
     }
 }

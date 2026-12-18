@@ -14,6 +14,7 @@
         <property name="toolNames" type="string[]" singular="toolName" description="List of AI tool names resolved against the Client-side tool plugin stack. Read by the Client streaming path only."/>
         <property name="conversationReference" type="string" description="Optional conversation identifier for chat history persistence. When provided, enables storage-backed conversation history."/>
         <property name="systemPrompt" type="string" description="Overrides the system prompt of the resolved AI configuration when not empty."/>
+        <property name="optionalStructuredPropertyNames" type="string[]" singular="optionalStructuredPropertyName" description="Names of the structuredMessage properties that can be missing or empty in the AI answer. A collection can be empty but not missing. The names are the property constants of the structured transfer. All other properties are required. Read by the Zed prompt path only."/>
     </transfer>
 
     <transfer name="PromptResponse" strict="true">

@@ -33,7 +33,7 @@ class TransferJsonSchemaMapperTest extends Unit
     {
         // Arrange
         $transferJsonSchemaMapper = new TransferJsonSchemaMapper();
-        $transferWithMissingDescription = $this->createTransferWithMissingDescription();
+        $transferWithMissingDescription = $this->createTransferWithDescription('');
 
         // Expect
         $this->expectException(InvalidArgumentException::class);
@@ -41,6 +41,18 @@ class TransferJsonSchemaMapperTest extends Unit
 
         // Act
         $transferJsonSchemaMapper->buildJsonSchema($transferWithMissingDescription);
+    }
+
+    public function testGivenEscapedPropertyDescriptionWhenBuildingJsonSchemaThenDescriptionIsPlainText(): void
+    {
+        // Arrange
+        $transfer = $this->createTransferWithDescription('Why the &#039;Guardrail&#039; &amp; &quot;Order&quot; agent is selected.');
+
+        // Act
+        $jsonSchema = (new TransferJsonSchemaMapper())->buildJsonSchema($transfer);
+
+        // Assert
+        $this->assertSame('Why the \'Guardrail\' & "Order" agent is selected.', $jsonSchema['properties']['test_property']['description']);
     }
 
     /**
@@ -78,7 +90,7 @@ class TransferJsonSchemaMapperTest extends Unit
         ];
     }
 
-    protected function createTransferWithMissingDescription(): AbstractTransfer
+    protected function createTransferWithDescription(string $description): AbstractTransfer
     {
         $transfer = new AiResponseTransfer();
 
@@ -92,7 +104,7 @@ class TransferJsonSchemaMapperTest extends Unit
                 'is_collection' => false,
                 'is_transfer' => false,
                 'is_primitive_array' => false,
-                'description' => '',
+                'description' => $description,
             ],
         ];
 

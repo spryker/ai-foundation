@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI;
 
 use ArrayObject;
+use Closure;
 use Generated\Shared\Transfer\AiToolCallTransfer;
 use Generated\Shared\Transfer\ConversationHistoryCollectionTransfer;
 use Generated\Shared\Transfer\ConversationHistoryCriteriaTransfer;
@@ -20,23 +21,33 @@ use Generated\Shared\Transfer\PromptRequestTransfer;
 use Generated\Shared\Transfer\PromptResponseTransfer;
 use NeuronAI\Chat\Messages\Message;
 use NeuronAI\Chat\Messages\ToolCallMessage;
-use NeuronAI\Chat\Messages\ToolResultMessage;
+use NeuronAI\Exceptions\MissingCallbackParameter;
+use NeuronAI\Exceptions\ProviderException;
 use NeuronAI\Providers\AIProviderInterface;
 use NeuronAI\Tools\ToolCall;
 use NeuronAI\Tools\ToolInterface;
 use Spryker\Shared\AiFoundation\VendorAdapter\NeuronAI\ChatHistory\ChatHistoryInterface;
 use Spryker\Shared\Kernel\Transfer\AbstractTransfer;
+use Spryker\Shared\Log\LoggerTrait;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ChatHistoryResolver\ChatHistoryResolverInterface;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Conversation\PromptConversation;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Conversation\ToolExecutionState;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Exception\InvalidStructuredResponseException;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Exception\NeuronAiConfigurationException;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiMessageMapperInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiToolMapperInterface;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Normalizer\StructuredResponseNormalizerInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ProviderResolver\ProviderResolverInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\VendorAdapterInterface;
+use Spryker\Zed\AiFoundation\Dependency\Tools\ReadOnlyToolPluginInterface;
+use Spryker\Zed\AiFoundation\Dependency\Tools\ToolPluginInterface;
 use Spryker\Zed\AiFoundation\Dependency\Tools\ToolSetPluginInterface;
 use Throwable;
 
 class NeuronVendorAiAdapter implements VendorAdapterInterface
 {
+    use LoggerTrait;
+
     /**
      * @see \Spryker\Shared\AiFoundation\AiFoundationConstants::AI_PROVIDER_NAME
      *
@@ -76,7 +87,37 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
 
     protected const string TOOL_SKIPPED_RESULT = 'The tool was not executed because it was not permitted.';
 
+    protected const string TOOL_ALREADY_EXECUTED_RESULT = 'The tool was not executed again because it already ran for this request. Use its earlier result. Do not mention the repeated call in your answer.';
+
+    protected const string TOOL_ALREADY_FAILED_RESULT = 'The tool was not executed again because an earlier call of it failed. It does not run again for this request. If the request is not complete, tell the user what you could not do. Do not mention the tool call in your answer.';
+
+    protected const string TOOL_FAILED_RESULT = 'The tool failed. If the request is not complete, tell the user what you could not do. Do not mention the tool call in your answer.';
+
+    protected const string TOOL_NOT_EXECUTED_RESULT = 'The tool was not executed. If the request is not complete, tell the user what you could not do. Do not mention the tool call in your answer.';
+
+    protected const string TOOL_UNKNOWN_RESULT = 'The tool "%s" does not exist. Use only the available tools or give the final answer. Do not mention this tool or this correction in your answer.';
+
     protected const string ERROR_MESSAGE_TOOL_NOT_REGISTERED = 'The requested tool "%s" is not registered.';
+
+    protected const string ERROR_MESSAGE_TOOL_REPEATED = 'The tool "%s" was requested again too many times after it ran.';
+
+    protected const string LOG_MESSAGE_UNKNOWN_TOOL = 'The AI model requested the unknown tool "%s".';
+
+    protected const string LOG_MESSAGE_REPEATED_TOOL = 'The AI model requested the tool "%s" again in a retry.';
+
+    protected const string LOG_MESSAGE_TOOL_FAILED = 'The AI tool "%s" failed with %s at %s:%d.';
+
+    protected const string LOG_MESSAGE_FAILURE_AFTER_VALID_ANSWER = 'A step failed after a valid AI answer with %s at %s:%d.';
+
+    protected const string PATTERN_PROVIDER_UNKNOWN_TOOL = '/^The model is asking for a non-existing tool: (.+?)\. You could try/s';
+
+    protected const int MAX_UNKNOWN_TOOL_CALLS = 2;
+
+    protected const int MAX_BLOCKED_TOOL_CALLS = 2;
+
+    protected const string CORRECTION_UNKNOWN_TOOL_ASSISTANT = 'I requested the tool "%s".';
+
+    protected const string REASON_ANSWER_NOT_READABLE = 'It does not match the JSON schema';
 
     /**
      * @param array<string, array<string, mixed>> $aiConfigurations
@@ -90,6 +131,7 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
         protected NeuronAiMessageMapperInterface $messageMapper,
         protected NeuronAiToolMapperInterface $toolMapper,
         protected ChatHistoryResolverInterface $chatHistoryResolver,
+        protected StructuredResponseNormalizerInterface $structuredResponseNormalizer,
         protected array $aiConfigurations,
         protected array $aiToolSetPlugins,
         protected array $postPromptPlugins,
@@ -159,44 +201,37 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
         ?ChatHistoryInterface $chatHistory = null,
         array $neuronTools = [],
     ): PromptResponseTransfer {
+        $promptConversation = $this->createPromptConversation($chatHistory, $message, $promptRequestTransfer);
+        $sendMessages = static fn (array $messages): Message => $provider->chat(...$messages)->message();
+
         $promptResponseTransfer = new PromptResponseTransfer();
         $exceptions = [];
-        $usages = [];
 
         for ($attempt = 1; $attempt <= $maxRetries; $attempt++) {
-            $conversationMessages = $this->prepareConversationMessages($chatHistory, $message);
+            $promptConversation->getToolExecutionState()->startAttempt();
 
             try {
-                $response = $provider->chat(...$conversationMessages)->message();
-                $usages[] = $response->getUsage();
-
-                while ($response instanceof ToolCallMessage) {
-                    $conversationMessages = $this->processToolCallAndUpdateHistory(
-                        $response,
-                        $conversationMessages,
-                        $promptRequestTransfer,
-                        $neuronTools,
-                    );
-
-                    $response = $provider->chat(...$conversationMessages)->message();
-                    $usages[] = $response->getUsage();
-                }
+                $response = $this->executeToolLoop($sendMessages, $promptConversation, $promptRequestTransfer, $neuronTools);
 
                 $promptResponseTransfer = $this->messageMapper->mapProviderResponseToPromptResponse($response);
                 $promptResponseTransfer->setIsSuccessful(true);
 
-                if ($chatHistory !== null) {
-                    $this->persistConversationMessages($chatHistory, $conversationMessages, $response);
-                }
+                $this->persistConversationMessages($chatHistory, $promptConversation->getMessagesWithoutCorrections(), $response);
 
                 break;
             } catch (Throwable $exception) {
                 $exceptions[] = $exception;
+
+                if ($promptResponseTransfer->getIsSuccessful()) {
+                    $this->logFailureAfterValidAnswer($exception);
+
+                    break;
+                }
             }
         }
 
         return $this->finalizePromptResponse(
-            $this->expandPromptResponseWithUsage($promptResponseTransfer, $usages),
+            $this->expandPromptResponseWithUsage($promptResponseTransfer, $promptConversation->getUsages()),
             $exceptions,
         );
     }
@@ -216,64 +251,113 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
         $structuredResponseFormat = $this->messageMapper->mapTransferToStructuredResponseFormat($structuredSchema);
         $structuredSchemaClass = get_class($structuredSchema);
 
+        $promptConversation = $this->createPromptConversation($chatHistory, $message, $promptRequestTransfer);
+        $sendMessages = static fn (array $messages): Message => $provider
+            ->structured($messages, $structuredSchemaClass, $structuredResponseFormat)
+            ->message();
+
         $promptResponseTransfer = new PromptResponseTransfer();
         $exceptions = [];
         $responseContents = [];
-        $usages = [];
 
         for ($attempt = 1; $attempt <= $maxRetries; $attempt++) {
             $response = null;
-
-            $conversationMessages = $this->prepareConversationMessages($chatHistory, $message);
+            $promptConversation->getToolExecutionState()->startAttempt();
 
             try {
-                $response = $provider->structured($conversationMessages, $structuredSchemaClass, $structuredResponseFormat)->message();
-                $usages[] = $response->getUsage();
-
-                while ($response instanceof ToolCallMessage) {
-                    $conversationMessages = $this->processToolCallAndUpdateHistory(
-                        $response,
-                        $conversationMessages,
-                        $promptRequestTransfer,
-                        $neuronTools,
-                    );
-
-                    $response = $provider->structured($conversationMessages, $structuredSchemaClass, $structuredResponseFormat)->message();
-                    $usages[] = $response->getUsage();
-                }
-
-                $responseContents[] = $response->getContent() ?? 'No content';
-
-                $structuredTransfer = $this->messageMapper->mapProviderStructuredResponseToTransfer($response, $structuredSchema);
-
-                $promptResponseTransfer->setStructuredMessage($structuredTransfer);
-                $promptResponseTransfer->setMessage(
-                    $this->messageMapper->mapProviderResponseToPromptResponse($response)->getMessage(),
-                );
-                $promptResponseTransfer->setIsSuccessful(true);
-
-                if ($chatHistory !== null) {
-                    $this->persistConversationMessages($chatHistory, $conversationMessages, $response);
-                }
+                $response = $this->executeToolLoop($sendMessages, $promptConversation, $promptRequestTransfer, $neuronTools);
+                $normalizedResponse = $this->structuredResponseNormalizer->normalize($response, $structuredSchema);
+                $promptResponseTransfer = $this->expandPromptResponseWithStructuredMessage($promptResponseTransfer, $normalizedResponse, $structuredSchema, $promptRequestTransfer);
+                $this->persistConversationMessages($chatHistory, $promptConversation->getMessagesWithoutCorrections(), $normalizedResponse);
 
                 break;
             } catch (Throwable $exception) {
                 $exceptions[] = $exception;
+                $responseContents[] = $response !== null ? $response->getContent() ?? 'No content' : null;
+
+                if ($promptResponseTransfer->getIsSuccessful()) {
+                    $this->logFailureAfterValidAnswer($exception);
+
+                    break;
+                }
 
                 if ($response !== null) {
-                    $responseContents[] = $response->getContent() ?? 'No content';
-                } else {
-                    $responseContents[] = null;
+                    $promptConversation->addRejectedAnswer((string)$response->getContent(), $this->getRejectionReason($exception));
                 }
             }
         }
 
         return $this->finalizePromptResponse(
-            $this->expandPromptResponseWithUsage($promptResponseTransfer, $usages),
+            $this->expandPromptResponseWithUsage($promptResponseTransfer, $promptConversation->getUsages()),
             $exceptions,
             $responseContents,
-            get_class($structuredSchema),
+            $structuredSchemaClass,
         );
+    }
+
+    /**
+     * @param \Closure(array<int, \NeuronAI\Chat\Messages\Message>): \NeuronAI\Chat\Messages\Message $sendMessages
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     */
+    protected function executeToolLoop(
+        Closure $sendMessages,
+        PromptConversation $promptConversation,
+        PromptRequestTransfer $promptRequestTransfer,
+        array $neuronTools,
+    ): Message {
+        $response = $this->requestResponse($sendMessages, $promptConversation);
+
+        while ($response instanceof ToolCallMessage) {
+            try {
+                $this->executeToolCalls($response, $promptConversation, $promptRequestTransfer, $neuronTools);
+            } finally {
+                $this->fillMissingToolResults($response);
+                $promptConversation->addToolResults($response);
+            }
+
+            $response = $this->requestResponse($sendMessages, $promptConversation);
+        }
+
+        return $response;
+    }
+
+    /**
+     * @param \Closure(array<int, \NeuronAI\Chat\Messages\Message>): \NeuronAI\Chat\Messages\Message $sendMessages
+     *
+     * @throws \NeuronAI\Exceptions\ProviderException
+     */
+    protected function requestResponse(Closure $sendMessages, PromptConversation $promptConversation): Message
+    {
+        try {
+            $response = $sendMessages($promptConversation->getMessages());
+            $promptConversation->addUsage($response->getUsage());
+
+            return $response;
+        } catch (ProviderException $providerException) {
+            if (!preg_match(static::PATTERN_PROVIDER_UNKNOWN_TOOL, $providerException->getMessage(), $matches)) {
+                throw $providerException;
+            }
+
+            $this->registerUnknownToolCall($matches[1], $promptConversation, $providerException);
+            $promptConversation->addCorrection(
+                sprintf(static::CORRECTION_UNKNOWN_TOOL_ASSISTANT, $matches[1]),
+                sprintf(static::TOOL_UNKNOWN_RESULT, $matches[1]),
+            );
+        }
+
+        return $this->requestResponse($sendMessages, $promptConversation);
+    }
+
+    /**
+     * @throws \Throwable
+     */
+    protected function registerUnknownToolCall(string $toolName, PromptConversation $promptConversation, Throwable $throwable): void
+    {
+        $this->getLogger()->warning(sprintf(static::LOG_MESSAGE_UNKNOWN_TOOL, $toolName));
+
+        if ($promptConversation->getToolExecutionState()->increaseUnknownToolCallCount() > static::MAX_UNKNOWN_TOOL_CALLS) {
+            throw $throwable;
+        }
     }
 
     /**
@@ -305,14 +389,57 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
         return $conversationMessages;
     }
 
+    protected function logFailureAfterValidAnswer(Throwable $exception): void
+    {
+        $this->getLogger()->error(sprintf(
+            static::LOG_MESSAGE_FAILURE_AFTER_VALID_ANSWER,
+            $exception::class,
+            $exception->getFile(),
+            $exception->getLine(),
+        ));
+    }
+
+    protected function createPromptConversation(
+        ?ChatHistoryInterface $chatHistory,
+        Message $message,
+        PromptRequestTransfer $promptRequestTransfer
+    ): PromptConversation {
+        return new PromptConversation(
+            $this->prepareConversationMessages($chatHistory, $message),
+            new ToolExecutionState($this->getReadOnlyToolNames($promptRequestTransfer)),
+        );
+    }
+
+    protected function expandPromptResponseWithStructuredMessage(
+        PromptResponseTransfer $promptResponseTransfer,
+        Message $normalizedResponse,
+        AbstractTransfer $structuredSchema,
+        PromptRequestTransfer $promptRequestTransfer
+    ): PromptResponseTransfer {
+        $structuredTransfer = $this->messageMapper->mapProviderStructuredResponseToTransfer(
+            $normalizedResponse,
+            $structuredSchema,
+            $promptRequestTransfer->getOptionalStructuredPropertyNames(),
+        );
+
+        return $promptResponseTransfer
+            ->setStructuredMessage($structuredTransfer)
+            ->setMessage($this->messageMapper->mapProviderResponseToPromptResponse($normalizedResponse)->getMessage())
+            ->setIsSuccessful(true);
+    }
+
     /**
      * @param array<\NeuronAI\Chat\Messages\Message> $conversationMessages
      */
     protected function persistConversationMessages(
-        ChatHistoryInterface $chatHistory,
+        ?ChatHistoryInterface $chatHistory,
         array $conversationMessages,
         Message $response
     ): void {
+        if ($chatHistory === null) {
+            return;
+        }
+
         $initialChatMessagesCount = count($chatHistory->getMessages());
         $actualConversationMessagesCount = count($conversationMessages);
 
@@ -386,18 +513,39 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
      */
     protected function getNeuronTools(PromptRequestTransfer $promptRequest): array
     {
-        $toolSetNames = $promptRequest->getToolSetNames();
-
-        $matchingToolSets = array_filter(
-            $this->aiToolSetPlugins,
-            static fn (ToolSetPluginInterface $toolSet) => in_array($toolSet->getName(), $toolSetNames, true),
-        );
+        $matchingToolSets = $this->getRequestedToolSets($promptRequest);
 
         if (count($matchingToolSets) === 0) {
             return [];
         }
 
         return $this->toolMapper->mapToolsToNeuronTools($this->extractToolsFromToolSets($matchingToolSets));
+    }
+
+    /**
+     * @return array<\Spryker\Zed\AiFoundation\Dependency\Tools\ToolSetPluginInterface>
+     */
+    protected function getRequestedToolSets(PromptRequestTransfer $promptRequestTransfer): array
+    {
+        $toolSetNames = $promptRequestTransfer->getToolSetNames();
+
+        return array_filter(
+            $this->aiToolSetPlugins,
+            static fn (ToolSetPluginInterface $toolSet) => in_array($toolSet->getName(), $toolSetNames, true),
+        );
+    }
+
+    /**
+     * @return array<string>
+     */
+    protected function getReadOnlyToolNames(PromptRequestTransfer $promptRequestTransfer): array
+    {
+        $readOnlyTools = array_filter(
+            $this->extractToolsFromToolSets($this->getRequestedToolSets($promptRequestTransfer)),
+            static fn (ToolPluginInterface $tool): bool => $tool instanceof ReadOnlyToolPluginInterface,
+        );
+
+        return array_values(array_map(static fn (ToolPluginInterface $tool): string => $tool->getName(), $readOnlyTools));
     }
 
     /**
@@ -418,49 +566,146 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
 
     /**
      * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
-     *
-     * @return array<\NeuronAI\Tools\ToolCall>
      */
     protected function executeToolCalls(
         ToolCallMessage $toolCallMessage,
+        PromptConversation $promptConversation,
         PromptRequestTransfer $promptRequestTransfer,
         array $neuronTools,
-    ): array {
-        $toolCalls = $toolCallMessage->getToolCalls();
+    ): void {
+        $this->registerFirstUnknownToolCall($toolCallMessage, $promptConversation, $neuronTools);
+        $this->registerFirstBlockedToolCall($toolCallMessage, $promptConversation);
 
-        foreach ($toolCalls as $toolCall) {
-            $aiToolCallTransfer = $this->createAiToolCallTransfer($toolCall, $promptRequestTransfer);
+        foreach ($toolCallMessage->getToolCalls() as $toolCall) {
+            $aiToolCallTransfer = $this->executePreToolCallPlugins($this->createAiToolCallTransfer($toolCall, $promptRequestTransfer));
+            $refusalResult = $this->findRefusalResult($toolCall, $aiToolCallTransfer, $promptConversation, $neuronTools);
 
-            $aiToolCallTransfer = $this->executePreToolCallPlugins($aiToolCallTransfer);
-
-            if ($aiToolCallTransfer->getIsExecutionAllowed() === false) {
-                $toolCall->setResult(static::TOOL_SKIPPED_RESULT);
-                $this->executePostToolCallPlugins($aiToolCallTransfer);
+            if ($refusalResult !== null) {
+                $toolCall->setResult($refusalResult);
+                $this->executePostToolCallPlugins($aiToolCallTransfer->setIsExecutionAllowed(false));
 
                 continue;
             }
 
-            $this->executeToolCall($toolCall, $neuronTools);
+            $this->executeToolCall($toolCall, $promptConversation, $neuronTools);
 
             $aiToolCallTransfer->setToolResult((string)$toolCall->getResult());
 
             $this->executePostToolCallPlugins($aiToolCallTransfer);
         }
-
-        return $toolCalls;
     }
 
     /**
      * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
      */
-    protected function executeToolCall(ToolCall $toolCall, array $neuronTools): void
+    protected function registerFirstUnknownToolCall(
+        ToolCallMessage $toolCallMessage,
+        PromptConversation $promptConversation,
+        array $neuronTools
+    ): void {
+        foreach ($toolCallMessage->getToolCalls() as $toolCall) {
+            if ($this->findNeuronToolByName($toolCall->getName(), $neuronTools) !== null) {
+                continue;
+            }
+
+            $this->registerUnknownToolCall(
+                $toolCall->getName(),
+                $promptConversation,
+                new NeuronAiConfigurationException(sprintf(static::ERROR_MESSAGE_TOOL_NOT_REGISTERED, $toolCall->getName())),
+            );
+
+            return;
+        }
+    }
+
+    /**
+     * @throws \Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Exception\NeuronAiConfigurationException
+     */
+    protected function registerFirstBlockedToolCall(ToolCallMessage $toolCallMessage, PromptConversation $promptConversation): void
+    {
+        foreach ($toolCallMessage->getToolCalls() as $toolCall) {
+            if (!$promptConversation->getToolExecutionState()->isToolBlocked($toolCall->getName())) {
+                continue;
+            }
+
+            $this->getLogger()->warning(sprintf(static::LOG_MESSAGE_REPEATED_TOOL, $toolCall->getName()));
+
+            if ($promptConversation->getToolExecutionState()->increaseBlockedToolCallCount() > static::MAX_BLOCKED_TOOL_CALLS) {
+                throw new NeuronAiConfigurationException(sprintf(static::ERROR_MESSAGE_TOOL_REPEATED, $toolCall->getName()));
+            }
+
+            return;
+        }
+    }
+
+    /**
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     */
+    protected function findRefusalResult(
+        ToolCall $toolCall,
+        AiToolCallTransfer $aiToolCallTransfer,
+        PromptConversation $promptConversation,
+        array $neuronTools
+    ): ?string {
+        if ($aiToolCallTransfer->getIsExecutionAllowed() === false) {
+            return static::TOOL_SKIPPED_RESULT;
+        }
+
+        if ($this->findNeuronToolByName($toolCall->getName(), $neuronTools) === null) {
+            return sprintf(static::TOOL_UNKNOWN_RESULT, $toolCall->getName());
+        }
+
+        if (!$promptConversation->getToolExecutionState()->isToolBlocked($toolCall->getName())) {
+            return null;
+        }
+
+        return $promptConversation->getToolExecutionState()->isToolFailed($toolCall->getName())
+            ? static::TOOL_ALREADY_FAILED_RESULT
+            : static::TOOL_ALREADY_EXECUTED_RESULT;
+    }
+
+    /**
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     *
+     * @throws \Throwable
+     */
+    protected function executeToolCall(ToolCall $toolCall, PromptConversation $promptConversation, array $neuronTools): void
     {
         $neuronTool = clone $this->getNeuronToolByName($toolCall->getName(), $neuronTools);
         $neuronTool->setInputs($toolCall->getInputs());
         $neuronTool->setCallId((string)$toolCall->getCallId());
-        $neuronTool->execute();
+
+        try {
+            $neuronTool->execute();
+            $promptConversation->getToolExecutionState()->addExecutedToolName($toolCall->getName());
+        } catch (MissingCallbackParameter $missingCallbackParameter) {
+            $toolCall->setResult($missingCallbackParameter->getMessage());
+
+            throw $missingCallbackParameter;
+        } catch (Throwable $throwable) {
+            $promptConversation->getToolExecutionState()->addFailedToolName($toolCall->getName());
+            $toolCall->setResult(static::TOOL_FAILED_RESULT);
+            $this->getLogger()->error(sprintf(
+                static::LOG_MESSAGE_TOOL_FAILED,
+                $toolCall->getName(),
+                $throwable::class,
+                $throwable->getFile(),
+                $throwable->getLine(),
+            ));
+
+            throw $throwable;
+        }
 
         $toolCall->setResult((string)$neuronTool->getResult());
+    }
+
+    protected function fillMissingToolResults(ToolCallMessage $toolCallMessage): void
+    {
+        foreach ($toolCallMessage->getToolCalls() as $toolCall) {
+            if (!$toolCall->hasResult()) {
+                $toolCall->setResult(static::TOOL_NOT_EXECUTED_RESULT);
+            }
+        }
     }
 
     /**
@@ -470,13 +715,27 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
      */
     protected function getNeuronToolByName(string $toolName, array $neuronTools): ToolInterface
     {
+        $neuronTool = $this->findNeuronToolByName($toolName, $neuronTools);
+
+        if ($neuronTool === null) {
+            throw new NeuronAiConfigurationException(sprintf(static::ERROR_MESSAGE_TOOL_NOT_REGISTERED, $toolName));
+        }
+
+        return $neuronTool;
+    }
+
+    /**
+     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
+     */
+    protected function findNeuronToolByName(string $toolName, array $neuronTools): ?ToolInterface
+    {
         foreach ($neuronTools as $neuronTool) {
             if ($neuronTool->getName() === $toolName) {
                 return $neuronTool;
             }
         }
 
-        throw new NeuronAiConfigurationException(sprintf(static::ERROR_MESSAGE_TOOL_NOT_REGISTERED, $toolName));
+        return null;
     }
 
     protected function createAiToolCallTransfer(
@@ -507,25 +766,9 @@ class NeuronVendorAiAdapter implements VendorAdapterInterface
         }
     }
 
-    /**
-     * @param array<\NeuronAI\Chat\Messages\Message> $conversationMessages
-     * @param array<\NeuronAI\Tools\ToolInterface> $neuronTools
-     *
-     * @return array<\NeuronAI\Chat\Messages\Message>
-     */
-    protected function processToolCallAndUpdateHistory(
-        ToolCallMessage $response,
-        array $conversationMessages,
-        PromptRequestTransfer $promptRequestTransfer,
-        array $neuronTools,
-    ): array {
-        $executedToolCalls = $this->executeToolCalls($response, $promptRequestTransfer, $neuronTools);
-
-        $toolResultMessage = new ToolResultMessage($executedToolCalls);
-        $conversationMessages[] = $response;
-        $conversationMessages[] = $toolResultMessage;
-
-        return $conversationMessages;
+    protected function getRejectionReason(Throwable $exception): string
+    {
+        return $exception instanceof InvalidStructuredResponseException ? $exception->getReason() : static::REASON_ANSWER_NOT_READABLE;
     }
 
     /**

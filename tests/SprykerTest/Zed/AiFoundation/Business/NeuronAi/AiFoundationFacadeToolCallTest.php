@@ -20,10 +20,7 @@ use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Zed\AiFoundation\AiFoundationConfig;
 use Spryker\Zed\AiFoundation\AiFoundationDependencyProvider;
 use Spryker\Zed\AiFoundation\Business\AiFoundationFacadeInterface;
-use Spryker\Zed\AiFoundation\Business\Mapper\TransferJsonSchemaMapper;
-use Spryker\Zed\AiFoundation\Business\Mapper\TransferJsonSchemaMapperInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ChatHistoryResolver\ChatHistoryResolverInterface;
-use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Extractor\MessageContentExtractor;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiMessageMapper;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiToolMapper;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiToolMapperInterface;
@@ -156,10 +153,11 @@ class AiFoundationFacadeToolCallTest extends Unit
         $this->assertSame(json_encode([static::TEST_TOOL_PARAMETER_NAME => null]), $secondToolCall->getResult());
     }
 
-    public function testGivenCallOfToolThatIsNotRegisteredWhenPromptThenFailedResponseNamesTheTool(): void
+    public function testGivenCallOfToolThatIsNotRegisteredWhenPromptThenModelIsInformedAndPromptContinues(): void
     {
         // Arrange
-        $mockProvider = $this->createMockProviderWithToolCalls([new ToolCall(static::TEST_UNREGISTERED_TOOL_NAME)]);
+        $unregisteredToolCall = new ToolCall(static::TEST_UNREGISTERED_TOOL_NAME);
+        $mockProvider = $this->createMockProviderWithToolCalls([$unregisteredToolCall]);
         $facade = $this->createFacadeWithMockedProviderAndTools($mockProvider, [$this->createTestTool()]);
 
         // Act
@@ -168,8 +166,8 @@ class AiFoundationFacadeToolCallTest extends Unit
         );
 
         // Assert
-        $this->assertFalse($promptResponse->getIsSuccessful());
-        $this->assertStringContainsString(static::TEST_UNREGISTERED_TOOL_NAME, (string)json_encode($promptResponse->toArray()));
+        $this->assertTrue($promptResponse->getIsSuccessful());
+        $this->assertStringContainsString(static::TEST_UNREGISTERED_TOOL_NAME, (string)$unregisteredToolCall->getResult());
     }
 
     public function testGivenStructuredResponseWithToolCallWhenPromptThenStructuredMessageAndToolInvocationsAreReturned(): void
@@ -412,6 +410,7 @@ class AiFoundationFacadeToolCallTest extends Unit
             messageMapper: $this->createNeuronAiMessageMapper(),
             toolMapper: $this->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->createMockChatHistoryResolver(),
+            structuredResponseNormalizer: $this->tester->getFactory()->createStructuredResponseNormalizer(),
             aiConfigurations: $config->getAiConfigurations(),
             aiToolSetPlugins: $this->createToolSets($toolPlugins),
             postPromptPlugins: [],
@@ -453,15 +452,7 @@ class AiFoundationFacadeToolCallTest extends Unit
 
     protected function createNeuronAiMessageMapper(): NeuronAiMessageMapper
     {
-        return new NeuronAiMessageMapper(
-            $this->createTransferJsonSchemaMapper(),
-            new MessageContentExtractor(),
-        );
-    }
-
-    protected function createTransferJsonSchemaMapper(): TransferJsonSchemaMapperInterface
-    {
-        return new TransferJsonSchemaMapper();
+        return $this->tester->getFactory()->createNeuronAiMessageMapper();
     }
 
     protected function createNeuronAiToolMapper(): NeuronAiToolMapperInterface

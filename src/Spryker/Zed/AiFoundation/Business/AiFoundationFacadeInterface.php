@@ -49,7 +49,12 @@ interface AiFoundationFacadeInterface
      * - Saves or updates the conversation history back to storage after the prompt is processed.
      * - Maps the provider's structured response to `PromptResponseTransfer.structuredMessage` when schema is provided.
      * - The type of `PromptResponseTransfer.structuredMessage` will match the type of `PromptRequestTransfer.structuredMessage` provided in the request.
+     * - Requires a value for every property of `PromptRequestTransfer.structuredMessage`, except the properties in `PromptRequestTransfer.optionalStructuredPropertyNames`. An optional collection can be empty.
+     * - Accepts a structured response that the provider wraps in the JSON schema `properties` field.
+     * - Fails the attempt when the structured response has no content or a property of a wrong type, and sends the rejection reason to the provider in the retry.
      * - Otherwise, executes a regular chat request and maps response to `PromptResponseTransfer.message`.
+     * - Continues the same conversation in a retry, so the provider receives the results of the tools that already ran.
+     * - Does not execute a tool again in a retry when a tool with the same name already ran or failed. Executes a `\Spryker\Zed\AiFoundation\Dependency\Tools\ReadOnlyToolPluginInterface` tool again.
      * - Sets `PromptResponseTransfer.isSuccessful` to true if request succeeded, false if all retries failed.
      * - Populates `PromptResponseTransfer.errors` with error details if request failed.
      * - Returns the AI provider's response with success status and potential errors.
@@ -122,6 +127,7 @@ interface AiFoundationFacadeInterface
      * Specification:
      * - Creates AI interaction log entries from a collection request.
      * - Persists log records for auditing AI prompt interactions.
+     * - Keeps an open database transaction committable when a log record cannot be saved.
      * - Returns `AiInteractionLogCollectionResponseTransfer` with created entries.
      *
      * @api

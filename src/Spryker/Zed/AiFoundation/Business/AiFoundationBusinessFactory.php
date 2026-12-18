@@ -53,8 +53,16 @@ use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiMess
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiToolMapper;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiToolMapperInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\NeuronVendorAiAdapter;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Normalizer\StructuredResponseNormalizer;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Normalizer\StructuredResponseNormalizerInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ProviderResolver\ProviderResolver;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ProviderResolver\ProviderResolverInterface;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Reader\TransferMetadataReader;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Reader\TransferMetadataReaderInterface;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Validator\StructuredResponseTransferValidator;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Validator\StructuredResponseTransferValidatorInterface;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Validator\StructuredResponseTypeChecker;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Validator\StructuredResponseTypeCheckerInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\VendorAdapterInterface;
 use Spryker\Zed\AiFoundation\Dependency\VendorAdapter\VendorProviderPluginInterface;
 use Spryker\Zed\Kernel\Business\AbstractBusinessFactory;
@@ -101,6 +109,7 @@ class AiFoundationBusinessFactory extends AbstractBusinessFactory
             messageMapper: $this->createNeuronAiMessageMapper(),
             toolMapper: $this->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->createNeuronAiChatHistoryResolver(),
+            structuredResponseNormalizer: $this->createStructuredResponseNormalizer(),
             aiConfigurations: $this->getConfig()->getAiConfigurations(),
             aiToolSetPlugins: $this->getAiToolSetPlugins(),
             postPromptPlugins: $this->getPostPromptPlugins(),
@@ -117,6 +126,35 @@ class AiFoundationBusinessFactory extends AbstractBusinessFactory
     public function createNeuronAiMessageMapper(): NeuronAiMessageMapperInterface
     {
         return new NeuronAiMessageMapper(
+            transferJsonSchemaMapper: $this->createTransferToJsonSchemaMapper(),
+            messageContentExtractor: $this->createMessageContentExtractor(),
+            structuredResponseTransferValidator: $this->createStructuredResponseTransferValidator(),
+            structuredResponseTypeChecker: $this->createStructuredResponseTypeChecker(),
+        );
+    }
+
+    public function createStructuredResponseTransferValidator(): StructuredResponseTransferValidatorInterface
+    {
+        return new StructuredResponseTransferValidator(
+            transferMetadataReader: $this->createTransferMetadataReader(),
+        );
+    }
+
+    public function createStructuredResponseTypeChecker(): StructuredResponseTypeCheckerInterface
+    {
+        return new StructuredResponseTypeChecker(
+            transferMetadataReader: $this->createTransferMetadataReader(),
+        );
+    }
+
+    public function createTransferMetadataReader(): TransferMetadataReaderInterface
+    {
+        return new TransferMetadataReader();
+    }
+
+    public function createStructuredResponseNormalizer(): StructuredResponseNormalizerInterface
+    {
+        return new StructuredResponseNormalizer(
             transferJsonSchemaMapper: $this->createTransferToJsonSchemaMapper(),
             messageContentExtractor: $this->createMessageContentExtractor(),
         );

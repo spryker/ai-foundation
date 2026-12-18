@@ -33,7 +33,14 @@ interface NeuronAiMessageMapperInterface
      */
     public function mapTransferToStructuredResponseFormat(AbstractTransfer $structuredResponseTransfer): array;
 
-    public function mapProviderStructuredResponseToTransfer(Message $message, AbstractTransfer $structuredResponseTransfer): AbstractTransfer;
+    /**
+     * @param array<string> $optionalPropertyNames
+     */
+    public function mapProviderStructuredResponseToTransfer(
+        Message $message,
+        AbstractTransfer $structuredResponseTransfer,
+        array $optionalPropertyNames = []
+    ): AbstractTransfer;
 
     /**
      * @param array<\NeuronAI\Chat\Messages\Usage|null> $usages

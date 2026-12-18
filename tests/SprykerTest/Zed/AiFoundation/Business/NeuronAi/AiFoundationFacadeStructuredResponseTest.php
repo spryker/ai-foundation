@@ -20,10 +20,7 @@ use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Zed\AiFoundation\AiFoundationConfig;
 use Spryker\Zed\AiFoundation\AiFoundationDependencyProvider;
 use Spryker\Zed\AiFoundation\Business\AiFoundationFacadeInterface;
-use Spryker\Zed\AiFoundation\Business\Mapper\TransferJsonSchemaMapper;
-use Spryker\Zed\AiFoundation\Business\Mapper\TransferJsonSchemaMapperInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\ChatHistoryResolver\ChatHistoryResolverInterface;
-use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Extractor\MessageContentExtractor;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiMessageMapper;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiToolMapper;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper\NeuronAiToolMapperInterface;
@@ -462,6 +459,7 @@ class AiFoundationFacadeStructuredResponseTest extends Unit
             messageMapper: $this->createNeuronAiMessageMapper(),
             toolMapper: $this->createNeuronAiToolMapper(),
             chatHistoryResolver: $this->createMockChatHistoryResolver(),
+            structuredResponseNormalizer: $this->tester->getFactory()->createStructuredResponseNormalizer(),
             aiConfigurations: $config->getAiConfigurations(),
             aiToolSetPlugins: [],
             postPromptPlugins: [],
@@ -547,15 +545,7 @@ class AiFoundationFacadeStructuredResponseTest extends Unit
 
     protected function createNeuronAiMessageMapper(): NeuronAiMessageMapper
     {
-        return new NeuronAiMessageMapper(
-            $this->createTransferJsonSchemaMapper(),
-            new MessageContentExtractor(),
-        );
-    }
-
-    protected function createTransferJsonSchemaMapper(): TransferJsonSchemaMapperInterface
-    {
-        return new TransferJsonSchemaMapper();
+        return $this->tester->getFactory()->createNeuronAiMessageMapper();
     }
 
     public function createNeuronAiToolMapper(): NeuronAiToolMapperInterface

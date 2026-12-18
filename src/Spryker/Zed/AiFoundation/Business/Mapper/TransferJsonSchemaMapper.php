@@ -63,7 +63,7 @@ class TransferJsonSchemaMapper implements TransferJsonSchemaMapperInterface
             ));
         }
 
-        $schema['description'] = $propertyMetadata['description'];
+        $schema['description'] = html_entity_decode($propertyMetadata['description'], ENT_QUOTES | ENT_HTML5);
 
         if ($propertyMetadata['is_collection'] && $propertyMetadata['is_transfer']) {
             $transferClass = $propertyMetadata['type'];

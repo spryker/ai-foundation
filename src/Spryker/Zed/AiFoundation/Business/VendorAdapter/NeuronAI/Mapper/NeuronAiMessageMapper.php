@@ -7,7 +7,6 @@
 
 namespace Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Mapper;
 
-use ArrayObject;
 use Generated\Shared\Transfer\AttachmentTransfer;
 use Generated\Shared\Transfer\PromptMessageTransfer;
 use Generated\Shared\Transfer\PromptResponseTransfer;
@@ -25,17 +24,20 @@ use NeuronAI\Chat\Messages\ToolCallMessage;
 use NeuronAI\Chat\Messages\ToolResultMessage;
 use NeuronAI\Chat\Messages\Usage;
 use NeuronAI\Chat\Messages\UserMessage;
-use ReflectionClass;
 use Spryker\Shared\AiFoundation\AiFoundationConstants;
 use Spryker\Shared\Kernel\Transfer\AbstractTransfer;
 use Spryker\Zed\AiFoundation\Business\Mapper\TransferJsonSchemaMapperInterface;
 use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Extractor\MessageContentExtractorInterface;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Validator\StructuredResponseTransferValidatorInterface;
+use Spryker\Zed\AiFoundation\Business\VendorAdapter\NeuronAI\Validator\StructuredResponseTypeCheckerInterface;
 
 class NeuronAiMessageMapper implements NeuronAiMessageMapperInterface
 {
     public function __construct(
         protected TransferJsonSchemaMapperInterface $transferJsonSchemaMapper,
         protected MessageContentExtractorInterface $messageContentExtractor,
+        protected StructuredResponseTransferValidatorInterface $structuredResponseTransferValidator,
+        protected StructuredResponseTypeCheckerInterface $structuredResponseTypeChecker,
     ) {
     }
 
@@ -104,14 +106,24 @@ class NeuronAiMessageMapper implements NeuronAiMessageMapperInterface
         return $this->transferJsonSchemaMapper->buildJsonSchema($structuredResponseTransfer);
     }
 
-    public function mapProviderStructuredResponseToTransfer(Message $message, AbstractTransfer $structuredResponseTransfer): AbstractTransfer
-    {
+    /**
+     * @param array<string> $optionalPropertyNames
+     */
+    public function mapProviderStructuredResponseToTransfer(
+        Message $message,
+        AbstractTransfer $structuredResponseTransfer,
+        array $optionalPropertyNames = []
+    ): AbstractTransfer {
         $messageContent = $this->messageContentExtractor->extractFinalText($message) ?? '';
         $content = $this->transferJsonSchemaMapper->extractJsonFromText($messageContent);
 
-        $structuredResponseTransfer->fromArray($content, true);
+        $this->structuredResponseTransferValidator->assertContentIsReadable($messageContent, $content);
 
-        $this->assertTransferPropertiesAreFilled($structuredResponseTransfer, $messageContent);
+        $propertiesWithWrongType = $this->structuredResponseTypeChecker->findPropertiesWithWrongType($structuredResponseTransfer, $content);
+
+        $structuredResponseTransfer = (clone $structuredResponseTransfer)->fromArray(array_diff_key($content, $propertiesWithWrongType), true);
+
+        $this->structuredResponseTransferValidator->assertPropertiesAreValid($structuredResponseTransfer, $optionalPropertyNames, $propertiesWithWrongType);
 
         return $structuredResponseTransfer;
     }
@@ -285,43 +297,5 @@ class NeuronAiMessageMapper implements NeuronAiMessageMapperInterface
             SourceType::URL => AiFoundationConstants::ATTACHMENT_CONTENT_TYPE_URL,
             SourceType::ID => AiFoundationConstants::ATTACHMENT_CONTENT_TYPE_ID,
         };
-    }
-
-    protected function assertTransferPropertiesAreFilled(AbstractTransfer $transfer, string $responseContent): void
-    {
-        $reflectionClass = new ReflectionClass($transfer);
-        $transferMetadataProperty = $reflectionClass->getProperty('transferMetadata');
-        $metadata = $transferMetadataProperty->getValue($transfer);
-
-        $missingProperties = [];
-
-        foreach ($metadata as $propertyMetadata) {
-            $propertyName = $propertyMetadata['name_underscore'];
-            $getterMethod = 'get' . str_replace('_', '', ucwords($propertyMetadata['name_underscore'], '_'));
-
-            if (!method_exists($transfer, $getterMethod)) {
-                continue;
-            }
-
-            $propertyValue = $transfer->$getterMethod();
-
-            if ($propertyValue === null) {
-                $missingProperties[] = $propertyName;
-            }
-
-            if ($propertyMetadata['is_collection'] && $propertyValue instanceof ArrayObject && $propertyValue->count() === 0) {
-                $missingProperties[] = sprintf('%s (empty collection)', $propertyName);
-            }
-        }
-
-        if ($missingProperties !== []) {
-            throw new InvalidArgumentException(
-                sprintf(
-                    'Failed to map structured response to transfer. Missing or empty properties: %s. Response content: %s',
-                    implode(', ', $missingProperties),
-                    $responseContent,
-                ),
-            );
-        }
     }
 }
